@@ -3,12 +3,16 @@ matters and what to do next, one path leads in, and the reference surfaces keep 
 import html
 import json
 import re
+import sys
 import unittest
 
 import support  # noqa: F401  (puts scripts/ on the path)
 
 REPO = support.REPO
 FIGURES = REPO / "figures"
+sys.path.insert(0, str(FIGURES / "src"))
+
+import svg_figures  # noqa: E402  (the banner's lift)
 
 #: The abstract labels of the schema's examples and the evaluation fixtures, and the identifiers of a contract, a test and a group.
 ABSTRACT_LABEL = re.compile(r"\b(?:S0[12]|D01|V01|P01)\b|\bM0[12]/v\d\b")
@@ -233,15 +237,17 @@ class TheBanner(unittest.TestCase):
         for words in (readme_alt, description, json.loads(text("figures/figures.json"))["banner"]["alt"]):
             self.assertNotIn(subtitle, words)
 
-    def test_a_drawing_has_the_same_space_above_its_first_panel_as_below_its_last(self):
-        """With the title gone, the panels start at the top margin: no empty band where the title was."""
+    def test_a_drawing_keeps_extra_space_above_its_first_panel_so_that_it_sits_evenly_between_the_text_and_the_next_heading(self):
+        """In the README a paragraph ends just above the picture and a heading starts just below it, and the heading's own top margin leaves more
+        room below the picture than above it. Measured on GitHub, the lift that the drawings keep above their first panel makes the space
+        above the picture and below it the same."""
+        self.assertGreaterEqual(svg_figures.BANNER_LIFT, 15)
         for name in self.NAMES:
             svg = text("figures/" + name)
             height = float(re.search(r'viewBox="0 0 \d+ (\d+)"', svg).group(1))
             panels = [tuple(float(v) for v in match) for match in re.findall(r'<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"', svg)]
             above, below = min(p[1] for p in panels), height - max(p[1] + p[3] for p in panels)
-            self.assertLess(abs(above - below), 1.0, (name, above, below))
-            self.assertLessEqual(above, 12, name)
+            self.assertAlmostEqual(above - below, svg_figures.BANNER_LIFT, delta=1.0, msg=(name, above, below))
 
     def test_no_drawing_leads_with_an_identifier_before_its_concept(self):
         for path in sorted(FIGURES.glob("*.svg")):
