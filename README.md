@@ -4,6 +4,17 @@
 
 When several systems and AI assistants feed one decision, the person who decides cannot easily tell what is a source record, what is a model's inference and what is missing. This repository shows, with one invented invoice, how to give that person one decision packet that keeps them apart, and how to keep advice, approval and execution separate. **[Start with the ten-minute path](#ten-minute-path).**
 
+<!-- banner:start -->
+<p align="center">
+<picture>
+<source media="(min-width: 900px) and (prefers-color-scheme:dark)" srcset="figures/banner-wide-dark.svg">
+<source media="(min-width: 900px)" srcset="figures/banner-wide-light.svg">
+<source media="(prefers-color-scheme: dark)" srcset="figures/banner-dark.svg">
+<img src="figures/banner-light.svg" alt="Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
+</picture>
+</p>
+<!-- banner:end -->
+
 ## Ten-minute path
 
 The path has five steps and takes about ten minutes. It starts with one invoice and ends with a first step you can take on Monday. You can read it without leaving this page; the links lead to optional detail.
@@ -103,18 +114,7 @@ A stage passes only if it evaluated something, and a failing check names its cod
 <a id="where-to-go-next"></a>
 ## Go deeper
 
-The path ends with step 5. Everything below is optional depth.
-
-<!-- banner:start -->
-<p align="center">
-<picture>
-<source media="(min-width: 900px) and (prefers-color-scheme:dark)" srcset="figures/banner-wide-dark.svg">
-<source media="(min-width: 900px)" srcset="figures/banner-wide-light.svg">
-<source media="(prefers-color-scheme: dark)" srcset="figures/banner-dark.svg">
-<img src="figures/banner-light.svg" alt="Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
-</picture>
-</p>
-<!-- banner:end -->
+The five-step path is complete. From here, choose the level of detail you need.
 
 | Goal | Where |
 |---|---|

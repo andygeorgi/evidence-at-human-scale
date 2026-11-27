@@ -65,16 +65,33 @@ class TheFirstScreen(unittest.TestCase):
         self.assertNotIn("not a production deployment", screen)
         self.assertEqual(screen.count("](#"), 1, "one way in, not several")
 
-    def test_the_opening_leads_directly_to_the_path_and_the_banner_stays_in_optional_depth(self):
-        """The generated banner repeats the introduction; retain it after the path without changing the drawing."""
+    def test_the_banner_follows_the_opening_text_and_leads_into_the_path(self):
+        """The drawing carries its own title and subtitle, so it follows the title, the subtitle and the opening paragraph and is not read as a
+        second title under the first. The path starts directly after it. The drawing and its generated block are unchanged."""
         readme = text("README.md")
-        self.assertTrue(readme.startswith("# Evidence at Human Scale"))
-        self.assertRegex(readme, r"\[Start with the ten-minute path\]\(#ten-minute-path\)\.\*\*\n\n## Ten-minute path")
-        self.assertLess(readme.index("## Ten-minute path"), readme.index("## 1. The problem, in one invoice"))
-        self.assertLess(readme.index("## Quickstart"), readme.index("## Go deeper"))
-        self.assertLess(readme.index("## Go deeper"), readme.index("<!-- banner:start -->"))
+        self.assertTrue(readme.startswith("# Evidence at Human Scale\n\n**Reference architecture for accountable decisions in agentic systems**\n\nWhen several systems"))
+        self.assertRegex(readme, r"\[Start with the ten-minute path\]\(#ten-minute-path\)\.\*\*\n\n<!-- banner:start -->\n")
+        self.assertRegex(readme, r"<!-- banner:end -->\n\n## Ten-minute path\n")
         self.assertEqual(readme.count("<!-- banner:start -->"), 1)
+        self.assertEqual(readme.count("<picture>"), 1)
+        self.assertEqual(readme.count("<img "), 1)
+        self.assertLess(readme.index("## Ten-minute path"), readme.index("## 1. The problem, in one invoice"))
         self.assertEqual(re.findall(r"\[\s*\]\(\s*\)", readme), [], "no empty-link editing artifacts")
+
+    def test_there_is_one_title_and_nothing_after_the_path_restarts_the_page_with_a_picture(self):
+        readme = text("README.md")
+        self.assertEqual(re.findall(r"(?m)^# ", re.sub(r"(?s)```.*?```", "", readme)), ["# "], "one document title")
+        self.assertEqual(re.findall(r"(?i)<h1\b", readme), [], "no second title written as HTML")
+        after_the_path = readme.split("\n## Quickstart", 1)[1]
+        for marker in ("<picture", "<img ", "<!-- banner:", "!["):
+            self.assertNotIn(marker, after_the_path, marker)
+
+    def test_go_deeper_is_a_short_transition_followed_directly_by_the_navigation(self):
+        readme = text("README.md")
+        self.assertLess(readme.index("## Quickstart"), readme.index("## Go deeper"))
+        deeper = readme.split("\n## Go deeper\n", 1)[1].split("\n## ", 1)[0]
+        self.assertTrue(deeper.startswith("\nThe five-step path is complete. From here, choose the level of detail you need.\n\n| Goal | Where |\n"), deeper[:160])
+        self.assertNotIn("Everything below is optional", readme)
 
     def test_the_one_path_has_five_numbered_steps_and_the_quickstart_comes_after_it(self):
         readme = text("README.md")
