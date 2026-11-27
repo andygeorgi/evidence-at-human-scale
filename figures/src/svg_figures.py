@@ -564,9 +564,7 @@ def banner_decision(c, cx, y):
 
 
 def banner(c):
-    c.text(c.w / 2, 38, "Evidence at Human Scale", fit("Evidence at Human Scale", c.inner, 24, least=20), True, c.p["text"], "middle", maxw=c.inner)
-    c.y = 54
-    c.y += c.para(c.m + 10, c.y, c.inner - 20, "Reference architecture for accountable decisions in agentic systems", 14, False, c.p["muted"], anchor="middle") + 10
+    # No title or subtitle: the README has both directly above the drawing, so it starts with its first panel, at the usual margin.
     for i, (kind, heading, rows) in enumerate((("src", "Evidence stays distinct", BANNER_EVIDENCE), ("pkt", "One decision packet", BANNER_PACKET))):
         top = c.y
         c.rect(c.m, top, c.inner, 40 + len(rows) * 44 + 6, kind, rx=12, sw=2)
@@ -584,9 +582,7 @@ def banner(c):
 
 
 def banner_wide(c):
-    c.text(c.w / 2, 46, "Evidence at Human Scale", 34, True, c.p["text"], "middle", maxw=c.inner)
-    c.text(c.w / 2, 76, "Reference architecture for accountable decisions in agentic systems", 17, False, c.p["muted"], "middle", maxw=c.inner)
-    widths, gap, top, ph = [250, 288, 236], 26, 100, 224
+    widths, gap, top, ph = [250, 288, 236], 26, c.m, 224  # the panels start at the margin: no title above them, as in banner()
     xs, x = [], (c.w - sum(widths) - 2 * gap) / 2
     for w in widths:
         xs.append(x)

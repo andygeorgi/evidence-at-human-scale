@@ -10,7 +10,7 @@ When several systems and AI assistants feed one decision, the person who decides
 <source media="(min-width: 900px) and (prefers-color-scheme:dark)" srcset="figures/banner-wide-dark.svg">
 <source media="(min-width: 900px)" srcset="figures/banner-wide-light.svg">
 <source media="(prefers-color-scheme: dark)" srcset="figures/banner-dark.svg">
-<img src="figures/banner-light.svg" alt="Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
+<img src="figures/banner-light.svg" alt="Three panels in sequence. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
 </picture>
 </p>
 <!-- banner:end -->

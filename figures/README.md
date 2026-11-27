@@ -14,11 +14,11 @@ Each figure has a caption, a short alt text and a long description. They appear 
 <source media="(min-width: 900px) and (prefers-color-scheme:dark)" srcset="banner-wide-dark.svg">
 <source media="(min-width: 900px)" srcset="banner-wide-light.svg">
 <source media="(prefers-color-scheme: dark)" srcset="banner-dark.svg">
-<img src="banner-light.svg" alt="Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
+<img src="banner-light.svg" alt="Three panels in sequence. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
 </picture>
 </p>
 
-**Alt text.** Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.
+**Alt text.** Three panels in sequence. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.
 
 **Files:** [light](banner-light.svg) · [dark](banner-dark.svg); wide drawing: [light](banner-wide-light.svg) · [dark](banner-wide-dark.svg).
 
