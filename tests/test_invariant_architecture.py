@@ -349,7 +349,7 @@ class Quantities(unittest.TestCase):
         def corrupt(value):
             return -1.5
         for row in mx.rows("exact_quantity"):
-            if row["flow"] == "equality":
+            if row["flow"] in ("equality", "freshness"):
                 continue
             with self.subTest(row["id"]):
                 spec = fx.FLOWS[row["flow"]]
@@ -398,6 +398,124 @@ class Quantities(unittest.TestCase):
                 self.assertEqual(gateway.same_value(first, second), expected)
 
 
+class AgeAndLimit(unittest.TestCase):
+    """The age of a record and the limit on it are read once each, exactly, and every consumer compares what those two functions give: the commit check (EVIDENCE_STALE), a precondition on fresh evidence
+    (PRECONDITION_FAILED) and the validator's check that a gap labelled stale is justified (MISS003)."""
+
+    VIAS = ("policy", "rule", "label")
+
+    def test_the_age_is_an_exact_number_of_microseconds_and_the_limit_is_as_written(self):
+        record = fx.freshness_scenario("24", 90, "policy").model().get("C02", fx.MATCH_ID, "v1").data
+        age = gateway.age_hours(record, fx.ATTEMPT_AT)
+        self.assertIsInstance(age, Fraction)
+        self.assertEqual(age, Fraction(90, 3600 * 10 ** 6))
+        for text, expected in (("24", Fraction(24)), ("24.0", Fraction(24)), ("2.4e1", Fraction(24)), ("0.1", Fraction(1, 10)), ("1.25e-8", Fraction(1, 80000000)), ("2.7777777777777777e-10", Fraction(27777777777777777, 10 ** 26)), ("0", Fraction(0))):
+            with self.subTest(text):
+                self.assertEqual(gateway.hours_limit(model_module.loads_strict(text)), expected)
+        self.assertEqual(gateway.hours_limit(-0.0), Fraction(0))
+
+    def test_what_is_not_a_limit_on_an_age_is_refused_by_the_one_reader(self):
+        for value in (None, "24", True, False, [], {}, float("nan"), float("inf"), float("-inf"), -1, -0.5, 10 ** 400):
+            with self.subTest(repr(value)[:24]):
+                self.assertIsNone(gateway.hours_limit(value))
+
+    def test_the_registry_refuses_exactly_the_limits_that_the_commit_check_cannot_read(self):
+        import copy
+        raw = copy.deepcopy(fx.Scenario().registry.raw)
+        for value in (24, 24.0, 0, 0.1, 2.7777777777777777e-10, None, "24", True, float("nan"), float("inf"), -1, 10 ** 400):
+            with self.subTest(repr(value)[:24]):
+                raw["preconditions"]["PRE-SCREEN-FRESH"]["max_age_hours"] = value
+                raw["policies"]["POL-FRESH-SCREEN"]["v1"]["max_age_hours"] = value
+                self.assertEqual(model_module.registry_problem(raw) is None, gateway.hours_limit(value) is not None)
+
+    def test_every_consumer_asks_the_reader_of_the_age_and_the_reader_of_the_limit(self):
+        for via in self.VIAS:
+            for reader, home in (("age_hours", gateway), ("freshness_max_age" if via != "rule" else "hours_limit", gateway)):
+                with self.subTest(via=via, reader=reader):
+                    with spying_on(reader, home) as spy:
+                        mx.run_freshness({"via": via, "limit": "0.1", "age_us": 360000001})
+                    self.assertGreaterEqual(spy.call_count, 1)
+
+    def test_a_stub_that_gives_an_age_past_every_limit_is_the_whole_verdict_of_every_consumer(self):
+        """The stub is global: every record is that old, so the other places that read an age may refuse as well. What is shown is that each consumer says what the stub says, and has no rule of its own."""
+        far = lambda record, at: Fraction(10 ** 9)
+        for via, fresh_row in (("policy", {"decision": "ALLOW", "codes": []}), ("rule", {"decision": "ALLOW", "codes": []}), ("label", {"codes": ["MISS003"]})):
+            row = {"via": via, "limit": "24", "age_us": 1}
+            with self.subTest(via=via):
+                self.assertEqual(mx.run_freshness(row), fresh_row, "premise: a record one microsecond old is fresh under 24 hours")
+                with replacing("age_hours", gateway, far):
+                    stale = mx.run_freshness(row)
+                if via == "label":
+                    self.assertEqual(stale, {"codes": []})
+                else:
+                    self.assertEqual(stale["decision"], "BLOCK")
+                    self.assertIn("EVIDENCE_STALE" if via == "policy" else "PRECONDITION_FAILED", stale["codes"])
+
+    def test_a_stub_that_gives_a_limit_of_nothing_is_the_whole_verdict_of_every_consumer(self):
+        for via, reader in (("policy", "freshness_max_age"), ("rule", "hours_limit"), ("label", "freshness_max_age")):
+            row = {"via": via, "limit": "24", "age_us": 1}
+            with self.subTest(via=via):
+                with replacing(reader, gateway, (lambda model, record: Fraction(0)) if reader == "freshness_max_age" else (lambda value: Fraction(0))):
+                    answer = mx.run_freshness(row)
+                if via == "label":
+                    self.assertEqual(answer, {"codes": []})
+                else:
+                    self.assertEqual(answer["decision"], "BLOCK")
+                    self.assertIn("EVIDENCE_STALE" if via == "policy" else "PRECONDITION_FAILED", answer["codes"])
+
+    def test_a_limit_that_cannot_be_read_blocks_in_the_rule_as_in_the_policy(self):
+        import copy
+        import dataclasses
+        for value in (True, "soon", float("inf"), -1, 10 ** 400):
+            with self.subTest(repr(value)[:24]):
+                model = fx.Scenario().model()
+                registry = copy.deepcopy(model.registry)
+                registry.preconditions["PRE-SCREEN-FRESH"]["max_age_hours"] = value
+                kind, codes = fx.outcome(fx.decide(dataclasses.replace(model, registry=registry)))
+                self.assertEqual((kind, codes), ("BLOCK", ["PRECONDITION_FAILED"]), "a rule that cannot be read is not satisfied")
+
+
+class NoNumberIsConvertedToADoubleToDecideAnything(unittest.TestCase):
+    """Nothing in the commit check, the validator or the response check turns a number into a double except to show it: the exact reading is `gateway.exact_quantity`, and a double comes into a decision only as
+    the text that wrote it. `float("inf")` and its kind (a quantity without limit) are not conversions."""
+
+    DISPLAY = {"_plain"}   # the number that a reservation shows (`counted_before`), which no decision reads
+
+    def float_calls(self, path):
+        found = []
+
+        def visit(node, stack):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    visit(child, stack + [child.name])
+                    continue
+                if isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id == "float":
+                    argument = child.args[0] if child.args else None
+                    constant = isinstance(argument, ast.Constant) and argument.value in ("inf", "-inf", "nan")
+                    found.append((stack[0] if stack else "<module>", child.lineno, constant))
+                visit(child, stack)
+        visit(ast.parse(Path(path).read_text(encoding="utf-8")), [])
+        return found
+
+    def test_the_decision_modules_convert_nothing(self):
+        """Every module of the package except the reader (`model.py`, which turns the text of a number into a number and holds it to what a double keeps)."""
+        for path in sorted(SCRIPTS.glob("*.py")):
+            if path.name == "model.py":
+                continue
+            for function, line, constant in self.float_calls(path):
+                with self.subTest(module=path.name, line=line):
+                    self.assertTrue(constant or function in self.DISPLAY, "%s converts a number with float(...) at line %d (in %s): read it with gateway.exact_quantity" % (path.name, line, function))
+
+    def test_the_figures_a_response_shares_with_a_claim_are_the_same_numbers_and_not_the_same_doubles(self):
+        from eahs.response import quantities, states_claim
+        self.assertFalse(states_claim("Total 9007199254740992 EUR", "Total 9007199254740993 EUR"), "a double holds both as one")
+        self.assertFalse(states_claim("Rate 1.0000000000000001 percent", "The rate is 1.0000000000000002 percent"))
+        self.assertTrue(states_claim("Total 18,400.00 EUR", "It is 18400 EUR in total"))
+        self.assertTrue(states_claim("Total 184.50 EUR", "It is 184.5 EUR in total"))
+        self.assertEqual(quantities("18,400.00 and -0.50"), {Fraction(18400), Fraction(-1, 2)})
+        self.assertEqual(quantities("9007199254740993"), {Fraction(9007199254740993)})
+
+
 class ReviewChronology(unittest.TestCase):
     def row(self, row_id):
         return next(r for r in mx.rows("review_chronology") if r["id"] == row_id)
@@ -424,6 +542,25 @@ class ReviewChronology(unittest.TestCase):
         functions = source_functions(SCRIPTS / "semantics.py")
         self.assertNotIn("_at_or_before", functions, "the old chronology helper is gone: the canonical function decides")
         self.assertFalse({"parse_time", "_at_or_before"} & set(calls_in(functions["check_accountability"])), "the accountability check reads no review time itself")
+
+    def test_a_row_whose_actor_is_not_text_is_not_a_candidate_and_raises_nothing(self):
+        model, entries = mx.review_model(self.row("C03"))
+        packet, approval = model.get(*mx.PACKET), model.get(*mx.APPROVAL)
+        for actor in (["person:ap-controller-01"], {"a": 1}, 5, None):
+            with self.subTest(repr(actor)):
+                self.assertEqual(semantics.qualifying_review(packet, dict(entries[0], actor=actor), approval, {mx.ACTORS["owner"]}), semantics.ReviewVerdict(False))
+
+    def test_the_finding_says_the_same_whatever_the_order_of_the_rows(self):
+        """Several rows that do not qualify each say why in the finding, and the order in which the registry lists them decides nothing, in the words as in the verdict."""
+        row = self.row("C12")
+        texts = []
+        for variant in (row, dict(row, id="C12r", transform={"reverse_log": True})):
+            model, _ = mx.review_model(variant)
+            texts.append([f.message for f in semantics.check_accountability(model) if f.code == "ROLE004"])
+        self.assertEqual(len(texts[0]), 1)
+        self.assertEqual(texts[0], texts[1])
+        self.assertIn("came before the as-of time", texts[0][0])
+        self.assertIn("came after the approval was issued", texts[0][0])
 
 
 class EffectiveVersion(unittest.TestCase):
@@ -504,6 +641,18 @@ class EffectiveVersion(unittest.TestCase):
             first = gateway.effective_c02_version(forward, "ANC-P1", moment)
             second = gateway.effective_c02_version(backward, "ANC-P1", moment)
             self.assertEqual((first.status, first.versions, first.unreadable), (second.status, second.versions, second.unreadable))
+
+    def test_a_conflict_at_an_instant_that_no_utc_date_can_hold_is_reported_with_the_instant_as_written(self):
+        """The schema accepts these times, and a UTC calendar cannot hold them (an offset moves the last day of year 9999 past its end, and the first day of year 1 before its start): the finding is made and names the
+        instant as it was written, and nothing raises."""
+        for text in ("9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59"):
+            with self.subTest(text):
+                scenario = fx.Scenario()
+                for version in ("v1", "v2"):
+                    fx.node(scenario, "ANC-X", version, kind="leaf", admitted_text=text, ingested_text=text, effective_text=text)
+                found = [f for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE008"]
+                self.assertEqual(len(found), 2)
+                self.assertTrue(all(text in f.message for f in found), [f.message for f in found])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -239,13 +238,9 @@ REGISTRY_SECTIONS = {
 
 
 def _hours(value) -> bool:
-    """A limit in hours that can be compared with an age: a real number (not true or false), finite and not negative."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(value) and value >= 0
-    except OverflowError:
-        return False
+    """A limit in hours that can be compared with an age: a real number (not true or false), finite and not negative. The commit check reads a limit with the same test, which is `gateway.hours_limit`."""
+    from .gateway import hours_limit   # imported here: the gateway reads the model, so the model cannot import it at the top
+    return hours_limit(value) is not None
 
 
 def registry_problem(raw: dict) -> Optional[str]:

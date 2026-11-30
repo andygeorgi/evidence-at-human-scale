@@ -312,3 +312,29 @@ def exact_cap_row(r, index):
         effects.append("1e-17")
     r.shuffle(effects)
     return {"id": "G%03d" % index, "case": "generated boundary %d" % index, "flow": flow, "cap": cap, "prior": {"effects": effects}}
+
+
+#: Limits on an age, in hours, as the strict reader reads them: whole, binary-looking, not exact in binary, and a hair either side of a whole number of microseconds.
+AGE_LIMITS = ("24", "72", "8760", "0.5", "0.1", "0.3333333333333333", "1e-6", "7.2e-4", "1.25e-8", "2.7777777777777777e-10", "5.555555555555555e-10", "1.9444444444444442e-9")
+
+
+def freshness_row(r, index):
+    """A record whose age is the largest whole number of microseconds that is within the limit, or one more, or one less, or a few more (the boundary of the exact comparison), judged in one of the three places
+    that judge an age (the commit check by the policy of the record, a precondition, the stale label of a gap)."""
+    from invariant_oracles import exact
+
+    limit = r.choice(AGE_LIMITS)
+    boundary = int(exact(limit) * 3600 * SECOND)
+    age = max(0, boundary + r.choice((-2, -1, 0, 0, 1, 1, 2)))
+    return {"id": "G%03d" % index, "case": "generated age %d" % index, "flow": "freshness", "via": r.choice(("policy", "rule", "label")), "limit": limit, "age_us": age}
+
+
+def spelled(limit):
+    """The same limit written other ways that the strict reader reads as the same number: in full, in scientific form, and with a trailing zero where it is whole."""
+    from decimal import Decimal
+
+    exact = Decimal(limit)
+    ways = {limit, format(exact, "f"), format(exact, "E")}
+    if "." not in limit and "e" not in limit.lower():
+        ways.add(limit + ".0")
+    return sorted(ways)

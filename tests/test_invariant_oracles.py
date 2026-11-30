@@ -14,6 +14,7 @@ import support  # noqa: F401  (puts scripts/ on the path)
 
 import invariant_fixtures as fx
 import invariant_matrix as mx
+import invariant_oracles as oracle
 from eahs import gateway, semantics
 
 COMMAND = str(support.SCRIPTS / "validate_examples.py")
@@ -314,6 +315,72 @@ class AnExactOverLimitQuantity(unittest.TestCase):
         result = json.loads(done.stdout)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("ID000", {f["code"] for f in result["findings"]} | {f["code"] for stage in result["stages"] for f in stage["findings"]})
+
+
+class AnAgeAndItsLimit(unittest.TestCase):
+    """The commit check (the policy of a record), a precondition on fresh evidence and the validator's check of a stale label judge one age against one limit, and they say what the exact comparison says: at the
+    boundary and one microsecond either side of it, whatever the limit is (a double cannot tell some of these limits from the age that is a hair over or under them)."""
+
+    GRID = (("24", 86400000000), ("0.1", 360000000), ("1.25e-8", 45), ("2.7777777777777777e-10", 1), ("0.3333333333333333", 1200000000), ("8760", 31536000000000))
+
+    def test_the_three_places_agree_with_the_exact_comparison_around_every_boundary(self):
+        for limit, boundary in self.GRID:
+            for delta in (-1, 0, 1):
+                age = boundary + delta
+                if age < 0:
+                    continue
+                with self.subTest(limit=limit, age_us=age):
+                    stale = oracle.stale(limit, age)
+                    policy = mx.run_freshness({"via": "policy", "limit": limit, "age_us": age})
+                    rule = mx.run_freshness({"via": "rule", "limit": limit, "age_us": age})
+                    label = mx.run_freshness({"via": "label", "limit": limit, "age_us": age})
+                    self.assertEqual((policy["decision"], policy["codes"]), ("BLOCK", ["EVIDENCE_STALE"]) if stale else ("ALLOW", []))
+                    self.assertEqual((rule["decision"], rule["codes"]), ("BLOCK", ["PRECONDITION_FAILED"]) if stale else ("ALLOW", []))
+                    self.assertEqual(label["codes"], [] if stale else ["MISS003"], "a label of stale is justified exactly when the record is older than the limit")
+
+    def test_the_command_says_the_same_for_the_commit_check_and_for_the_stale_label(self):
+        for limit, age, expected in (("24", 86400000000, ("ALLOW", [])), ("24", 86400000001, ("BLOCK", ["EVIDENCE_STALE"])), ("2.7777777777777777e-10", 1, ("BLOCK", ["EVIDENCE_STALE"])), ("1.25e-8", 45, ("ALLOW", []))):
+            with self.subTest(via="policy", limit=limit, age_us=age):
+                found = Command(self).run(fx.freshness_scenario(limit, age, "policy"), RELEASE_ENTRY, expected, stages=("instances", "gateway"))
+                self.assertEqual(found["gateway"], [], "the command's replay gives the decision of the commit check")
+        for limit, age, expected in (("0.1", 360000000, ("ALLOW", [])), ("0.1", 360000001, ("BLOCK", ["PRECONDITION_FAILED"])), ("1.25e-8", 45, ("ALLOW", []))):
+            with self.subTest(via="rule", limit=limit, age_us=age):
+                found = Command(self).run(fx.freshness_scenario(limit, age, "rule"), RELEASE_ENTRY, expected, stages=("instances", "gateway"))
+                self.assertEqual(found["gateway"], [])
+        for limit, age, unjustified in (("0.1", 360000000, True), ("0.1", 360000001, False), ("2.7777777777777777e-10", 1, False), ("1.25e-8", 45, True)):
+            with self.subTest(via="label", limit=limit, age_us=age):
+                found = Command(self).run(fx.freshness_scenario(limit, age, "label"), stages=("instances", "semantics"))
+                self.assertEqual("MISS003" in codes(found["semantics"]), unjustified)
+
+    def test_the_command_does_not_agree_with_a_wrong_expectation(self):
+        found = Command(self).run(fx.freshness_scenario("2.7777777777777777e-10", 1, "policy"), RELEASE_ENTRY, ("ALLOW", []), stages=("instances", "gateway"))
+        self.assertEqual(codes(found["gateway"]), ["GW001"], "the replay really evaluates: the record is older than its limit, and an expectation of ALLOW is refused")
+
+
+class AnInstantThatTheUtcCalendarCannotHold(unittest.TestCase):
+    """A time that the schema accepts and that no UTC date can hold (the last day of year 9999 moved past its end by an offset, the first day of year 1 moved before its start) is an instant like any other: nothing
+    raises, in the validator, the commit check or the command, and a finding names the instant as it was written."""
+
+    TIMES = ("9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59")
+
+    def conflict(self, text):
+        scenario = fx.Scenario()
+        for version in ("v1", "v2"):
+            fx.node(scenario, "ANC-X", version, kind="leaf", admitted_text=text, ingested_text=text, effective_text=text)
+        return scenario
+
+    def test_every_path_answers_and_the_finding_names_the_instant_as_it_was_written(self):
+        for text in self.TIMES:
+            with self.subTest(text):
+                scenario = self.conflict(text)
+                model = scenario.model()
+                found = [f for f in semantics.run_all(model) if f.code == "LIFE008"]
+                self.assertEqual(len(found), 2, "both versions are in force together at that instant")
+                self.assertTrue(all(text in f.message for f in found), [f.message for f in found])
+                self.assertEqual(fx.outcome(fx.decide(model)), ("ALLOW", []), "nothing that is cited rests on the record")
+                gateway.ledger_from_receipts(model, fx.ATTEMPT_AT)
+                result = Command(self).run(scenario, stages=("instances", "semantics"))
+                self.assertIn("LIFE008", codes(result["semantics"]))
 
 
 class TheMatricesThroughThePublicCommand(unittest.TestCase):

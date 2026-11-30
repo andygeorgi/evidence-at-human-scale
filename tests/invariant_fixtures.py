@@ -294,9 +294,9 @@ def set_cap(scenario, flow, cap):
 
 
 def effect_rows(spec, template, name, effects, observed):
-    """The structured effects of one version of a receipt. An effect is a number as text (its id is its place in the list), a (number, units) pair for another unit, or {id, q, units?} with an id of its
+    """The structured effects of one version of a receipt. An effect is a number as text (its id is its place in the list), a (number, units) pair for another unit, or {id, q, units?, unbound?} with an id of its
     own, which a version may list at another place; the numbers are texts the strict reader reads (see `number`). The two kinds of id are kept apart (`n0` is a place, `id-0` an id of its own), so
-    that an effect with an id that looks like a place is not the effect at that place."""
+    that an effect with an id that looks like a place is not the effect at that place. `unbound: "target"` states the effect for another target than the receipt's: it is not an effect of the action of the receipt."""
     rows = []
     for index, item in enumerate(effects):
         if isinstance(item, dict):
@@ -306,6 +306,8 @@ def effect_rows(spec, template, name, effects, observed):
             quantity, units = item if isinstance(item, (tuple, list)) else (item, spec["units"])
         row = copy.deepcopy(template)
         row.update(effect_id=effect_id, quantity=number(quantity), units=units, observed_at=observed)
+        if isinstance(item, dict) and item.get("unbound") == "target":
+            row["target"] = dict(row["target"], entity_id=row["target"]["entity_id"] + "-ELSEWHERE")
         rows.append(row)
     return rows
 
@@ -428,3 +430,55 @@ def ledger_entry(model, flow, name="PRIOR", at_text=None, grant_id=None):
     scope = grants[0].data["limits_lifecycle"]["cumulative_limits"][0]["accounting_scope"]
     wanted = (grant_id, scope, spec["units"])
     return next((e for e in ledger_from_receipts(model, when) if e.receipt in receipts and (e.grant_id, e.accounting_scope, e.units) == wanted), None)
+
+
+# ---------------------------------------------------------------------- the age of a record
+EDGE_POLICY = "POL-EDGE"
+LONG_POLICY = "POL-LONG"
+SCREENING = ("C02", "SCR-S1042", "v2")
+SELECTION = ("C03", "SEL-0417", "v1")
+STALE_LABEL_RECORD = ("C02", "SCR-S1042", "v1")
+MICROSECONDS_IN_AN_HOUR = 3600 * 10 ** 6
+
+
+def freshness_policy(scenario, limit, policy_id=EDGE_POLICY):
+    """A freshness policy of its own (POL-EDGE unless `policy_id` says another) with this limit in hours (a number, as `number` reads it)."""
+    return scenario.registry_edit(lambda raw: raw["policies"].__setitem__(policy_id, {"v1": {"type": "freshness", "max_age_hours": limit, "summary": "A policy of a test."}}))
+
+
+def freshness_scenario(limit, age_us, via="policy"):
+    """A record that is `age_us` microseconds old, under a limit of `limit` hours (a number as JSON text, read as the strict reader reads it), judged where `via` says.
+
+    "policy": the derived record M3W-ANC that the release cites states its limit in a policy of its own, and the commit check judges its age at the attempt (EVIDENCE_STALE). "rule": the screening record of the
+    release is that old at the attempt, and the rule of the registry on fresh evidence states the limit (a precondition, PRECONDITION_FAILED); the policy of the record is far longer than any age here and does not
+    decide. "label": the stored selection and packet call SCR-S1042 v1 stale as evaluated at 10:00:00Z, and the record is that old then, under a policy that states the limit: the validator finds the label
+    unjustified (MISS003) when the record is not older than the limit.
+    """
+    value = number(limit)
+    if via == "policy":
+        scenario = release_scenario()
+        node(scenario, MATCH_ID, "v1", kind="derived", admitted=ATTEMPT_AT)
+        freshness_policy(scenario, value)
+
+        def older(data):
+            data["times"]["event"]["value"] = iso(at(-age_us))
+            data["times"]["freshness"]["policy_reference"]["policy_id"] = EDGE_POLICY
+        return scenario.edit(("C02", MATCH_ID, "v1"), older)
+    if via == "rule":
+        scenario = Scenario()
+        freshness_policy(scenario, 10 ** 9, LONG_POLICY)
+        scenario.registry_edit(lambda raw: raw["preconditions"]["PRE-SCREEN-FRESH"].__setitem__("max_age_hours", value))
+
+        def older(data):
+            data["times"]["event"]["value"] = iso(at(-age_us))
+            data["times"]["freshness"]["policy_reference"]["policy_id"] = LONG_POLICY
+        return scenario.edit(SCREENING, older)
+    scenario = Scenario()
+    freshness_policy(scenario, value)
+    gap = next(m for m in scenario.instances[SELECTION].data["conflicts_gaps"]["missingness"] if m["state"] == "stale")
+    evaluated = parse_time(gap["freshness"]["evaluated_at"])
+
+    def older(data):
+        data["times"]["event"]["value"] = iso(evaluated - timedelta(microseconds=age_us))
+        data["times"]["freshness"]["policy_reference"]["policy_id"] = EDGE_POLICY
+    return scenario.edit(STALE_LABEL_RECORD, older)

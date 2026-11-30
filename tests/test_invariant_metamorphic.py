@@ -25,8 +25,8 @@ from eahs import gateway, semantics
 from eahs.model import load_model, loads_strict
 
 #: The recorded seeds. A change to a seed or to a count changes the states that were tried, and is a change to the evidence: they are fixed for v1.0.11.
-SEEDS = {"ancestry": 20261130, "versions": 20261131, "review": 20261132, "quantity": 20261133, "boundary": 20261134, "serialization": 20261135, "receipts": 20261136}
-COUNT = {"ancestry": 90, "versions": 90, "review": 90, "quantity": 160, "boundary": 60, "serialization": 12, "receipts": 120}
+SEEDS = {"ancestry": 20261130, "versions": 20261131, "review": 20261132, "quantity": 20261133, "boundary": 20261134, "serialization": 20261135, "receipts": 20261136, "age": 20261137}
+COUNT = {"ancestry": 90, "versions": 90, "review": 90, "quantity": 160, "boundary": 60, "serialization": 12, "receipts": 120, "age": 120}
 FLOW = {
     "hold": {"unit": "holds", "nominal": oracle.Fraction(1), "attempt": "2026-11-23T10:03:00Z", "observed": "2026-11-23T10:02:30Z", "verified": "2026-11-23T10:02:45Z"},
     "release": {"unit": "EUR", "nominal": oracle.Fraction(18400), "attempt": "2026-11-23T16:00:05Z", "observed": "2026-11-23T15:35:00Z", "verified": "2026-11-23T15:40:00Z"},
@@ -244,6 +244,44 @@ class QuantityProperties(unittest.TestCase):
             with self.subTest(effects=effects):
                 row = {"id": "E", "case": "edge", "flow": "hold", "cap": "20", "prior": {"effects": effects}}
                 self.assertEqual(self.answer(row)[:2], ("BLOCK", ("CUMULATIVE_LIMIT",)))
+
+
+class AgeProperties(unittest.TestCase):
+    """The age of a record against its limit (the extension of invariant B to a limit in hours): the answer of every place that judges an age is the exact comparison, at the boundary of the limit and a few
+    microseconds either side of it, and it does not change when the limit is written another way."""
+
+    def answer(self, row):
+        found = mx.run_quantity(row)
+        return (found.get("decision"), tuple(found["codes"]))
+
+    def expected(self, row):
+        verdict = oracle.freshness_verdict(row)
+        return (None, tuple(verdict)) if row["via"] == "label" else (verdict[0], tuple(verdict[1]))
+
+    def test_every_generated_state_is_decided_as_the_contract_says(self):
+        generated = rows("age", gen.freshness_row)
+        self.assertEqual({row["via"] for row in generated}, {"policy", "rule", "label"}, "every place that judges an age is tried")
+        self.assertTrue({True, False} <= {oracle.stale(row["limit"], row["age_us"]) for row in generated}, "and both sides of the boundary")
+        for row in generated:
+            with self.subTest(row["id"]):
+                self.assertEqual(self.answer(row), self.expected(row), label("age", row))
+
+    def test_the_limit_written_another_way_changes_nothing(self):
+        rewritten = 0
+        for row in rows("age", gen.freshness_row):
+            for spelling in gen.spelled(row["limit"]):
+                rewritten += spelling != row["limit"]
+                with self.subTest(row["id"], spelling=spelling):
+                    self.assertEqual(self.answer(dict(row, transform={"limit": spelling})), self.answer(row), label("age", row))
+        self.assertGreater(rewritten, 100, "the transformation really rewrote the limits")
+
+    def test_the_three_places_say_the_same_about_one_age_and_one_limit(self):
+        pairs = sorted({(row["limit"], row["age_us"]) for row in rows("age", gen.freshness_row)})
+        for limit, age in pairs:
+            with self.subTest(limit=limit, age_us=age):
+                places = {via: self.answer({"flow": "freshness", "via": via, "limit": limit, "age_us": age}) for via in ("policy", "rule", "label")}
+                stale = {places["policy"][0] == "BLOCK", places["rule"][0] == "BLOCK", "MISS003" not in places["label"][1]}
+                self.assertEqual(len(stale), 1, "the places disagree: %s" % places)
 
 
 # ---------------------------------------------------------------------- serialization

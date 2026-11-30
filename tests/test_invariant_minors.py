@@ -136,10 +136,14 @@ class MIN02AnOrdinaryCompletedRetrievalKeepsTheOrderOfItsTimes(unittest.TestCase
         scenario.edit(SELECTION, change)
         self.assertEqual(self.retrieval_findings(scenario.model()), [])
 
-    def test_a_completed_unit_that_states_no_completion_time_is_not_judged_here(self):
+    def test_a_completed_unit_that_states_no_completion_time_cannot_be_shown_to_have_completed_in_time(self):
+        """A unit that says it completed and gives no completion time that can be read is not shown to have completed by the as-of time: it is judged as every other completed unit is, and the finding says so."""
         scenario = fx.Scenario()
         scenario.edit(SELECTION, lambda d: d["retrieval"][0].__setitem__("completed_at", {"state": "unknown", "reason": "Not recorded."}))
-        self.assertEqual(self.retrieval_findings(scenario.model()), [])
+        model = scenario.model()
+        self.assertEqual(self.retrieval_findings(model), [("MISS001", "/retrieval/0")])
+        message = next(f.message for f in semantics.check_missingness(model) if f.code == "MISS001")
+        self.assertIn("no completion time that can be compared exactly (unknown)", message)
 
     def test_the_unit_behind_a_not_retrieved_gap_is_judged_once_at_the_gap(self):
         # RETR-CREDIT-0417 is retrieval/5 and the not_retrieved gap rests on it: it keeps the finding it always had, and gets no second one.

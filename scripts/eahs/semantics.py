@@ -369,8 +369,13 @@ def _versions_in_conflict(model: Model, rec: Instance) -> Tuple[str, ...]:
 
 
 def _instant_text(moment) -> str:
-    """An instant as UTC text, to the microsecond only where it has one: 2026-11-23T15:00:05Z, 2026-11-23T15:00:05.000001Z."""
-    text = moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    """An instant as UTC text, to the microsecond only where it has one: 2026-11-23T15:00:05Z, 2026-11-23T15:00:05.000001Z. An instant that the calendar of a UTC date cannot hold (a time of the first or last day of
+    the range that an offset moves past it) is shown as it was written, with its own offset: the text names the same instant."""
+    try:
+        utc = moment.astimezone(timezone.utc)
+    except OverflowError:
+        return moment.isoformat()
+    text = utc.strftime("%Y-%m-%dT%H:%M:%S")
     return text + (".%06dZ" % moment.microsecond if moment.microsecond else "Z")
 
 
@@ -560,7 +565,7 @@ def check_missingness(model: Model) -> List[Finding]:
             out.extend(_check_gap(model, sel, sel, m, "/conflicts_gaps/missingness/%d" % i))
         behind = _units_behind_gaps(model, sel)
         for i, unit in enumerate(sel.data["retrieval"]):
-            if unit["status"] == "completed" and unit["retrieval_unit_id"] not in behind and unit["completed_at"].get("state") == "known":
+            if unit["status"] == "completed" and unit["retrieval_unit_id"] not in behind:
                 out.extend(_unit_chronology(sel, sel, unit, "/retrieval/%d" % i, empty_result=False)[0])
     for pkt in model.of("C04"):
         ref = pkt.data["decision_context_as_of"]["selection_reference"]
@@ -1751,7 +1756,8 @@ def qualifying_review(packet: Instance, entry: dict, approval: Instance, owners:
     review does not qualify. A later invalidation of the packet does not erase the review, and the order of the rows decides nothing.
     """
     entry = entry if isinstance(entry, dict) else {}
-    if entry.get("packet") != "%s %s" % (packet.id, packet.version) or entry.get("action") != "reviewed" or entry.get("actor") not in owners:
+    actor = entry.get("actor")
+    if entry.get("packet") != "%s %s" % (packet.id, packet.version) or entry.get("action") != "reviewed" or not isinstance(actor, str) or actor not in owners:
         return ReviewVerdict(False)
     as_of_text = _object_of(packet.data.get("decision_context_as_of")).get("as_of")
     issued_text = _object_of(approval.data.get("identity_principals")).get("issuance_time")
@@ -1870,7 +1876,7 @@ def check_accountability(model: Model) -> List[Finding]:
                 issuer, packet.id, packet.version, proposal.id, proposal.version, cref["id"], cref["version"]), grant, "/identity_principals/issuer", DOC_ROLES))
         reviews = [qualifying_review(packet, entry, grant, owners) for entry in log]
         if not any(review.qualifies for review in reviews):
-            why = "; ".join(review.reason for review in reviews if review.reason)
+            why = "; ".join(sorted({review.reason for review in reviews if review.reason}))
             out.append(_f("ROLE004", "no Decision Owner review of packet %s %s between its as-of time and the approval (%s): an approval follows the review of the packet it rests on%s" % (
                 packet.id, packet.version, who["issuance_time"], "; " + why if why else ""), grant, "/identity_principals/issuance_time", DOC_ROLES))
     for packet in model.of("C04"):

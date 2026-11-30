@@ -153,13 +153,16 @@ def action_quantity(proposal: dict, units: str) -> Optional[float]:
 
 
 def exact_quantity(value) -> Fraction:
-    """A number as it was written, exactly: an integer or a `Fraction` as it is, any other number by its shortest decimal text, so that 0.1 and 0.2 add up to 0.3 and a number beyond the 53 bits of a double is not rounded.
+    """A number as it was written, exactly: an integer, a `Fraction` or a `Decimal` as it is, any other number by its shortest decimal text, so that 0.1 and 0.2 add up to 0.3 and a number beyond the 53 bits of a double is not rounded.
 
-    This is the one place where a number that a decision depends on is read: the amount of a proposal, a limit, the quantity of a structured effect, a ledger quantity and the number of a rule are all compared,
-    added and shown through it, and nothing converts one of them to a double before the last decision. A double comes into a decision only as the text that wrote it (`repr`), which the strict reader has already held to the number itself.
+    This is the one place where a number that a decision depends on is read: the amount of a proposal, a limit, the quantity of a structured effect, a ledger quantity, the number of a rule, a limit on an age and the
+    figures that a response shares with a claim are all compared, added and shown through it, and nothing converts one of them to a double before the last decision. A double comes into a decision only as the text that
+    wrote it (`repr`), which the strict reader has already held to the number itself.
     """
     if isinstance(value, Fraction):
         return value
+    if isinstance(value, Decimal):
+        return Fraction(value)
     return Fraction(value) if isinstance(value, int) else Fraction(Decimal(repr(value)))
 
 
@@ -544,8 +547,23 @@ def usable_at(record: Instance, at: datetime, model: Optional[Model] = None) -> 
     return not (availability_standing(model, record, at) or lifecycle_standing(model, record, at))
 
 
-def freshness_max_age(model: Model, record: dict) -> Optional[float]:
-    """The longest age, in hours, that the record's freshness policy allows; None when the policy that applies to the record is not one of freshness.
+def hours_limit(value) -> Optional[Fraction]:
+    """A limit in hours, exactly as it was written, or None when it is not a limit that an age can be compared with: a real number (not true or false), finite and not negative.
+
+    This is the one place that reads a limit on an age: the freshness policy of a record (`freshness_max_age`), the rule of a precondition on fresh evidence and the registry, which is held to the same test when it is
+    read (`model._hours`). The limit is made exact here, and an age is a whole number of microseconds (`age_hours`), so a double never stands between the two: a limit that is a hair under an age is under it.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        readable = math.isfinite(value) and value >= 0
+    except OverflowError:   # a whole number that no double holds
+        return None
+    return exact_quantity(value) if readable else None
+
+
+def freshness_max_age(model: Model, record: dict) -> Optional[Fraction]:
+    """The longest age, in hours, that the record's freshness policy allows, exactly as the policy states it (`hours_limit`); None when the policy that applies to the record is not one of freshness.
 
     Raises ValueError when the record cannot be shown to be fresh: it names no freshness policy (C02 requires one), the policy it
     names is not in the registry, or the policy states no limit that can be read. None of that is the same as no limit.
@@ -562,12 +580,8 @@ def freshness_max_age(model: Model, record: dict) -> Optional[float]:
         raise ValueError("the policy %s %s states no kind (its 'type' is missing or is not text), so it cannot be told whether it limits the age of a record" % (policy_id, version))
     if kind != "freshness":
         return None
-    value = policy.get("max_age_hours")
-    try:
-        limit = None if isinstance(value, bool) or not isinstance(value, (int, float)) else float(value)
-    except OverflowError:
-        limit = None
-    if limit is None or limit != limit or limit < 0 or limit == float("inf"):
+    limit = hours_limit(policy.get("max_age_hours"))
+    if limit is None:
         raise ValueError("freshness policy %s %s states no limit in hours that can be read" % (policy_id, version))
     return limit
 
@@ -578,15 +592,17 @@ def event_time(record: dict) -> Optional[datetime]:
     return parse_time(event.get("value")) if event.get("state") == "known" else None
 
 
-def age_hours(record: dict, at: datetime) -> Optional[float]:
-    """Hours between the record's business event time and `at`, or None if the event time is not known or lies after `at`.
+def age_hours(record: dict, at: datetime) -> Optional[Fraction]:
+    """Hours between the record's business event time and `at`, exactly, or None if the event time is not known or lies after `at`.
 
-    An event that has not happened by `at` gives no age: a negative age would read as fresher than fresh.
+    The age is a whole number of microseconds over the microseconds of an hour, so it is compared with a limit (`hours_limit`) without a double in between. An event that has not happened by `at` gives no age:
+    a negative age would read as fresher than fresh.
     """
     occurred = event_time(record)
     if occurred is None or occurred > at:
         return None
-    return (at - occurred).total_seconds() / 3600.0
+    elapsed = at - occurred
+    return Fraction((elapsed.days * 86400 + elapsed.seconds) * 10 ** 6 + elapsed.microseconds, 3600 * 10 ** 6)
 
 
 def evidence_refs(proposal: dict, grant: dict) -> List[dict]:
@@ -711,7 +727,9 @@ def _evidence_precondition(model: Model, refs: List[dict], at: datetime, rule: d
             except (KeyError, IndexError, TypeError, ValueError):
                 return False
     else:
-        limit = float(rule["max_age_hours"])
+        limit = hours_limit(rule["max_age_hours"])
+        if limit is None:
+            raise ValueError("the rule states no limit in hours that can be read")
 
         def satisfies(rec: Instance) -> bool:
             age = age_hours(rec.data, at)

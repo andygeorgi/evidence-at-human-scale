@@ -45,10 +45,11 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from decimal import Decimal
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from .findings import Finding, rel
-from .gateway import same_instant
+from .gateway import exact_quantity, same_instant
 from .model import Instance, Model, iter_refs, resolve_pointer
 
 DOC = "docs/implementation-guide.md"
@@ -190,13 +191,15 @@ def figures(text: str) -> set:
 
 
 def quantities(text: str) -> set:
-    """The quantities in a text: numbers that are not part of an identifier, a date or a time (so 100, 184.00 and 18,400.00, not S-1042 or 2026-11-18)."""
+    """The quantities in a text: numbers that are not part of an identifier, a date or a time (so 100, 184.00 and 18,400.00, not S-1042 or 2026-11-18), each as the exact number that its digits write (`exact_quantity`).
+
+    Two quantities are one only when they are the same number: 184.50 and 184.5 are, and 9007199254740992 and 9007199254740993 are not, though a double holds both as one."""
     found = set()
     for match in QUANTITY.finditer(STAMP.sub(" ", text.replace("\u2212", "-"))):
         token = match.group(0).replace(",", "")
         try:
-            found.add(float(token))
-        except ValueError:
+            found.add(exact_quantity(Decimal(token)))
+        except (ArithmeticError, ValueError):
             continue
     return found
 

@@ -180,7 +180,7 @@ def run_versions(row):
 # ---------------------------------------------------------------------- C. the review
 AS_OF = parse_time("2026-11-23T14:10:00Z")
 PACKET, APPROVAL = ("C04", "PKT-0417", "v2"), fx.APPROVAL
-ACTORS = {"owner": "person:ap-controller-01", "requestor": "person:ap-analyst-02"}
+ACTORS = {"owner": "person:ap-controller-01", "requestor": "person:ap-analyst-02", "owner_case": "person:AP-Controller-01"}
 ROLE_CODES = ("ROLE003", "ROLE004", "ROLE009")
 
 
@@ -264,7 +264,7 @@ def quantity_model(row):
 
     `other_grant` binds the earlier attempt (the receipts of `also` too, or those alone when `also` says it) to a copy of the grant under another id; `cap2` adds a second accounting scope with its own
     limit, in the grant itself or, with `newer_grant`, only in a version v2 of it under which the new hold is judged (a receipt cites v1 unless it says `grant_version: 2`); a flow `equality` is not a
-    ledger row at all: a precondition compares a number of the evidence (or of the target) with a number of its rule. The transform `reverse_effects` reverses the list of effects of every version of every
+    ledger row at all: a precondition compares a number of the evidence (or of the target) with a number of its rule, and a flow `freshness` compares the age of a record with a limit in hours (`run_freshness`). The transform `reverse_effects` reverses the list of effects of every version of every
     receipt on its own: a row whose versions give an effect an id of its own keeps each effect, and a row whose effects have no id (their place is their id) has one version only.
     """
     transform = row.get("transform", {})
@@ -306,7 +306,20 @@ def quantity_model(row):
     return scenario.model()
 
 
+def run_freshness(row):
+    """The age of a record against its limit, judged where the row says (`via`): the decision of the commit check (the policy of the record, or the rule of a precondition), or the stale labels that the
+    validator finds unjustified (MISS003). The transform `limit` writes the limit another way (24.0 for 24)."""
+    limit = row.get("transform", {}).get("limit", row["limit"])
+    model = fx.freshness_scenario(limit, row["age_us"], row["via"]).model()
+    if row["via"] == "label":
+        return {"codes": sorted({f.code for f in semantics.check_missingness(model) if f.code == "MISS003"})}
+    kind, codes = fx.outcome(fx.decide(model))
+    return {"decision": kind, "codes": codes}
+
+
 def run_quantity(row):
+    if row["flow"] == "freshness":
+        return run_freshness(row)
     model = quantity_model(row)
     if row["flow"] == "equality":
         kind, codes = fx.outcome(fx.decide(model))

@@ -322,6 +322,14 @@ def _instant(text):
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
+def _observed(text):
+    """The time of an observation, or None when it cannot be compared exactly: a fraction finer than a microsecond that is not all zeros. Such an effect cannot be shown to be later than the attempt."""
+    fraction = re.search(r"\.(\d+)", text)
+    if fraction and fraction.group(1)[6:].strip("0"):
+        return None
+    return _instant(text)
+
+
 def holds(description, attempt, verified):
     """How an earlier attempt holds capacity at the attempt: "consumed", "reserved" or None (it holds none), by the outcome it records.
 
@@ -356,10 +364,12 @@ def receipt_entry(description, flow, attempt, entry_of=entry_quantity):
         return None
     largest = {}
     for version in available:
-        observed = _instant(version.get("observed") or flow["observed"])
+        observed = _observed(version.get("observed") or flow["observed"])
         for index, item in enumerate(version["effects"]):
+            if isinstance(item, dict) and item.get("unbound"):
+                continue   # an effect for another target is not an effect of this action
             key, number, unit = effect_item(item, flow["unit"], index)
-            if unit == flow["unit"] and observed <= attempt:
+            if unit == flow["unit"] and (observed is None or observed <= attempt):
                 quantity = exact(number)
                 largest[key] = max(largest.get(key, quantity), quantity)
     return entry_of(flow["nominal"], [sum(largest.values(), Fraction(0))]), state
@@ -467,3 +477,20 @@ def quantity_verdict(row, flow, entry_of=entry_quantity):
 def numbers_equal(first, second):
     """Whether two numbers as written (texts the strict reader reads, or `int:` whole numbers) are one number: 1e23 and 100000000000000000000000 are."""
     return exact(first) == exact(second)
+
+
+def stale(limit, age_us):
+    """Whether a record is stale: its age is more than the limit, both exact. The age is `age_us` microseconds of the 3,600,000,000 that make an hour, the limit is the decimal that the policy or the rule writes.
+    Equality is not stale: a record that is exactly as old as the limit allows is fresh."""
+    return Fraction(age_us, 3600 * 10 ** 6) > exact(limit)
+
+
+def freshness_verdict(row):
+    """What the age and the limit of a row of the freshness flow say, at the place where the row judges them (`via`), from the contract alone: (decision, codes) of the commit check for the policy of a record
+    (EVIDENCE_STALE) and for the rule of a precondition (PRECONDITION_FAILED); and, for the stale label of a gap, the codes of the validator (MISS003 when the record is not older than the limit: the label
+    is not justified)."""
+    old = stale(row.get("transform", {}).get("limit", row["limit"]), row["age_us"])
+    if row["via"] == "label":
+        return [] if old else ["MISS003"]
+    code = "EVIDENCE_STALE" if row["via"] == "policy" else "PRECONDITION_FAILED"
+    return ("BLOCK", [code]) if old else ("ALLOW", [])

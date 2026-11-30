@@ -128,6 +128,10 @@ class TheOraclesAgreeWithTheMatrices(unittest.TestCase):
                     self.assertEqual(expect["decision"], "ALLOW" if oracle.numbers_equal(row["payload"], row["equals"]) else "BLOCK")
                     self.assertEqual(expect["codes"], [] if expect["decision"] == "ALLOW" else ["PRECONDITION_FAILED"])
                     continue
+                if row["flow"] == "freshness":
+                    verdict = oracle.freshness_verdict(row)
+                    self.assertEqual([expect["decision"], expect["codes"]] if "decision" in expect else expect["codes"], list(verdict) if isinstance(verdict, tuple) else verdict)
+                    continue
                 decision, codes, entry, state = oracle.quantity_verdict(row, FLOW[row["flow"]])
                 self.assertEqual((decision, codes), (expect["decision"], expect["codes"]))
                 self.assertEqual(None if entry is None else oracle.decimal_text(entry), expect["entry"])
