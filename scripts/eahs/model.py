@@ -143,6 +143,20 @@ def version_problems(names: Iterable[str]) -> List[Tuple[str, str]]:
     return sorted(out)
 
 
+def ambiguous_versions(names: Iterable[str]) -> List[str]:
+    """The names, sorted, that take part in an ambiguity of order among these version names of one record: the names that share a place with another one and, where a name has no number, every name.
+
+    A name with no number cannot be placed against any other name, so each name is a partner of it. Names that share a place are ambiguous only with one another: v2 and v02 are, and v1 is not. Where the names can be put in order,
+    none takes part, and one name needs no order. This is what `version_problems` finds, seen from the side of the other versions: it says which versions an ambiguity involves, and `version_problems` says why.
+    """
+    names = sorted(set(names))
+    if len(names) < 2:
+        return []
+    if any(version_key(name) is None for name in names):
+        return names
+    return sorted({name for name, _ in version_problems(names)})
+
+
 def ordered(instances: Iterable[Instance]) -> List[Instance]:
     """The versions of one record, earliest first. Raises VersionOrderError when they cannot be put in order (see `version_problems`): a guess would let an old version stand for a new one."""
     items = list(instances)
@@ -262,7 +276,7 @@ def registry_problem(raw: dict) -> Optional[str]:
             return "'%s' must list only strings" % name
     if not all(isinstance(item, dict) for item in raw.get("target_states", [])):
         return "'target_states' must list only objects, each with an entity_id, a time and a state"
-    from .gateway import parse_time   # imported here: the gateway reads the model, so the model cannot import it at the top
+    from .gateway import parse_time, time_problem   # imported here: the gateway reads the model, so the model cannot import it at the top
     for position, item in enumerate(raw.get("target_states", [])):
         if not isinstance(item.get("entity_id"), str) or not isinstance(item.get("state"), dict) or parse_time(item.get("at")) is None:
             return ("entry %d of 'target_states' needs an 'entity_id' (text), an 'at' that is an RFC 3339 time with a zone (at most six fractional digits) and a 'state' object, "
@@ -286,8 +300,9 @@ def registry_problem(raw: dict) -> Optional[str]:
     for position, entry in enumerate(log):
         if not all(isinstance(entry.get(key), str) for key in ("packet", "actor", "action", "time")):
             return "entry %d of 'accountability.review_log' needs text for 'packet', 'actor', 'action' and 'time'" % (position + 1)
-        if parse_time(entry["time"]) is None:
-            return "entry %d of 'accountability.review_log' has a time that is not an RFC 3339 time with a zone: %r" % (position + 1, entry["time"])
+        why = time_problem(entry["time"])
+        if why is not None:
+            return "entry %d of 'accountability.review_log' has a time that %s: %r" % (position + 1, why, entry["time"])
     return None
 
 
@@ -350,11 +365,18 @@ def _finite(text):
 
 
 def _finite_int(text):
+    """A whole number, read as written only when the double that another reader would make of it holds every digit: the rule that `_finite` applies to a fraction or an exponent.
+
+    A whole number up to 2**53 is held by a double digit for digit. Beyond that a double holds only some whole numbers (9007199254740994 but not 9007199254740993), so a number is accepted only
+    if the shortest text of its double is the number itself: 12345678901234568 is, 12345678901234567 is not.
+    """
     value = int(text)
     try:
-        float(value)
+        as_double = float(value)
     except OverflowError:
         raise ValueError("the number %s... is too large to read as a number" % text[:20]) from None
+    if abs(value) > 2 ** 53 and Decimal(repr(as_double)) != Decimal(value):
+        raise ValueError("the number %s has more digits than a double keeps (a reader that uses one reads it as %r), so it would mean one thing here and another elsewhere: write it with fewer digits, or as a string" % (text[:40], as_double))
     return value
 
 
@@ -386,10 +408,10 @@ def _nested_deeper_than(value, limit: int) -> bool:
 
 def loads_strict(text: str):
     """JSON as RFC 8259 defines it. Python also reads NaN, Infinity and -Infinity, a number too large for a float (a whole number
-    as well as a fraction), a number with more digits than a double keeps (40.000000000000001 reads as 40.0, and other readers
-    round it) and an object that repeats a key (the last value silently wins): other parsers do not, so a file that
-    depends on them means one thing here and another elsewhere. All of them are refused (ValueError, like any other malformed
-    JSON), and so is a document nested too deeply for the reader (more than MAX_DEPTH levels)."""
+    as well as a fraction), a number with more digits than a double keeps (40.000000000000001 reads as 40.0, and a whole number
+    such as 9007199254740993 reads as 9007199254740992; other readers round them) and an object that repeats a key (the last value
+    silently wins): other parsers do not, so a file that depends on them means one thing here and another elsewhere. All of them are
+    refused (ValueError, like any other malformed JSON), and so is a document nested too deeply for the reader (more than MAX_DEPTH levels)."""
     try:
         value = json.loads(text, parse_constant=_no_constant, parse_float=_finite, parse_int=_finite_int, object_pairs_hook=_no_repeated_key)
     except RecursionError as exc:
@@ -603,14 +625,18 @@ def payload_object_of(record: dict):
     return None
 
 
+#: A `~` in a pointer starts an escape, and RFC 6901 allows only `~0` (for `~`) and `~1` (for `/`). Any other `~` is not a pointer, whether or not a key of the document spells it out.
+BAD_ESCAPE = re.compile(r"~(?![01])")
+
+
 def resolve_pointer(document, pointer: str):
     """Resolve an RFC 6901 JSON pointer ('/' alone names the whole document here); raise KeyError when it does not resolve.
 
-    A pointer that does not start with '/', and a list index that is not a plain number, do not resolve.
+    A pointer that does not start with '/', a `~` that is not the start of `~0` or `~1` (`BAD_ESCAPE`), and a list index that is not a plain number, do not resolve.
     """
     if pointer in ("", "/"):
         return document
-    if not isinstance(pointer, str) or not pointer.startswith("/"):
+    if not isinstance(pointer, str) or not pointer.startswith("/") or BAD_ESCAPE.search(pointer):
         raise KeyError(pointer)
     current = document
     for token in pointer[1:].split("/"):

@@ -1,0 +1,176 @@
+{
+  "purpose": "The differences between exact v1.0.10 and v1.0.11 that are intended, declared before the two were compared. A difference in any output, on any state, that is not described by a family below blocks the release until it is independently explained.",
+  "baseline": {"tag": "v1.0.10", "tag_object": "07f08b8aec21b2cfd796baa0dbb284f599eb56ac", "commit": "809d80b7ba191736e80df23752eadbfcb4884cfd"},
+  "declared": "before the first comparison of the two versions",
+  "rules": [
+    "A family applies to a state only if the state satisfies the condition in 'state', which is a property of the input and not of the output: whether a difference is allowed never depends on what the new version answers.",
+    "Within a family, only the changes listed under 'allowed' are allowed. A change of another output on the same state is not.",
+    "A change in the reasons of a gateway decision is allowed as the family states it, whether or not the decision itself changes: a state that is blocked already for an unrelated reason (a revoked grant, say) still gains or loses the reasons that the family adds or removes. The decision changes only as the consequence of the reasons that a family adds or removes, and never otherwise.",
+    "The stored examples (the valid state) and the stored evaluations of the gateway satisfy none of the conditions: on them no difference is allowed, except the release metadata. Of the 37 evaluation cases, four differ, and none was foreseen when this list was first written: two were found when the tests of v1.0.10 were first run on the candidate, and two by the first comparison of the stored cases. CASE-LIN-03 and CASE-LIFE-01 each make an older version of a record current again while its newer version is current (the state of MAJ-04, listed there with the codes that change). CASE-COR-01 is in the state of MIN-04: its stored output named one wrapper twice. CASE-ROLE-03 is a review that came after the approval, and the text of ROLE004 now states the bounded rule (listed under MAJ-03). The other 33 cases allow no difference. Each of the four is a direct manifestation of a family below, and none of them changes a code that a case declares except the two of MAJ-04.",
+    "A difference of the exact value of a quantity is the only difference of a ledger entry that is allowed. The same value held as another type (a float, an integer, a Fraction) is not a difference: quantities are compared by their exact decimal text."
+  ],
+  "families": [
+    {
+      "id": "MAJ-01",
+      "kind": "material",
+      "invariant": "A. Declared ancestry fails closed",
+      "state": "For the gateway: a C02 record cited by the evaluated proposal (its evidence references) or by the evaluated grant (its evidence constraints), or an ancestor of it at any depth, declares a parent that does not resolve to a record of the set by its exact id and version (the record is missing, only another version of it exists, its id is not text), or has a list of parents that is missing or is not a list. A record that no evaluated attempt cites, whatever else rests on it (a packet, for one), is not in this family: the validator does not change for it.",
+      "old": "The unresolved parent leaves the traversal. The commit check can ALLOW although a declared input of a cited record does not exist, and the record counts as usable evidence for a precondition.",
+      "new": "The unresolved parent stays in the traversal, with the identity it declares and the place that declares it. The commit check says EVIDENCE_UNRESOLVED for it (and PRECONDITION_FAILED where a precondition reads that evidence), and the attempt is BLOCKed; the record is not usable evidence for a precondition.",
+      "allowed": [
+        "reason EVIDENCE_UNRESOLVED added, with the message 'X vN is derived from an input that does not exist: P vM (declared by Y vK at /lineage/parent_references/I)'; the decision becomes BLOCK where no other reason blocked it before",
+        "reason PRECONDITION_FAILED added only where the record that the commit check now refuses was the evidence that a precondition needed, so that the precondition no longer holds",
+        "the reasons of a later step for the same cited record removed where an input does not exist (the lifecycle of the record or of its other inputs, EVIDENCE_NOT_CURRENT or EVIDENCE_TIME_UNKNOWN, and the freshness reasons): the commit check says what is wrong at the first step that finds a problem",
+        "gateway.usable_at true -> false"
+      ],
+      "not_allowed": "The packet availability check (PKT007), the reference check (REF001) and every other finding of the validator are unchanged for a record whose parents all resolve, and PKT007 is unchanged for one that has an unresolved parent: a packet that rests on it is reported by REF001, as before. No finding of the lifecycle check (LIFE002, LIFE003, LIFE008) changes in this family.",
+      "why": "A derived record is only as good as the inputs it declares. Dropping an input that cannot be found made the record look better supported than it is; a declared input that does not exist is a reason not to rely on the record, at commit as in the validator."
+    },
+    {
+      "id": "DERIVED-LIFE002-ORDER",
+      "kind": "derived",
+      "invariant": "A (one traversal of the ancestry)",
+      "state": "A current record with two or more ancestors that are not current (no stored state or evaluation case has two).",
+      "old": "The message of LIFE002 names the first non-current ancestor that the walk of the ancestry reached, which depended on the order in which the record declares its parents.",
+      "new": "The message names the first non-current ancestor by identity, so that the order of the declared parents decides nothing.",
+      "allowed": ["the message text of LIFE002 only (code, file and location unchanged)"],
+      "why": "The traversal is one function now, and its order is by identity."
+    },
+    {
+      "id": "MAJ-02",
+      "kind": "material",
+      "invariant": "B. Decision-relevant quantities remain exact",
+      "state": "A receipt of an earlier attempt states structured effects (in the unit of a cumulative limit) whose exact sum is not a number that a double holds digit for digit, or whose sum with the other entries of the ledger is not; or a rule (a precondition on the payload of evidence or on the state of the target) compares two numbers whose binary values are not the numbers as written (1e23 and 100000000000000000000000 are one number and were two; 1e23 and 99999999999999991611392 are two numbers and were one).",
+      "old": "The ledger entry of the attempt was converted to a binary floating-point number, which lost the increment or added one; a total above the limit could read as a total at the limit (the commit check ALLOWed), and a total at the limit could read as one above it (it BLOCKed). A rule compared an integer and a double by their binary values, so that one number written two ways was two numbers, and two numbers could be one.",
+      "new": "The ledger entry is the exact sum (an integer, or an exact fraction), the sums and the comparison with the limit are exact, and the commit check BLOCKs with CUMULATIVE_LIMIT exactly when the exact total is above the limit. A rule compares numbers as they are written.",
+      "allowed": [
+        "ledger entry quantity: the exact value instead of the rounded one (compared by exact decimal text)",
+        "reason CUMULATIVE_LIMIT added, where the exact total is above the limit and the old rounded total was not; the decision becomes BLOCK where no other reason blocked it before; the message of that reason shows the exact amounts (rounded to cents, worked out on the exact value)",
+        "reason CUMULATIVE_LIMIT removed, where the old rounded total was above the limit and the exact total is not; the decision becomes ALLOW where no other reason blocks it",
+        "reason PRECONDITION_FAILED removed for a rule that compares one number written two ways; the decision becomes ALLOW where no other reason blocks it",
+        "reason PRECONDITION_FAILED added for a rule that compares two numbers that are one binary value and two numbers as written; the decision becomes BLOCK where no other reason blocked it before"
+      ],
+      "why": "An allow/block decision about an amount must not depend on the width of a floating-point number, in either direction. The increment was in the records, and it was lost between reading them and comparing them. A number is one number however it is written, and two numbers are not one because a double cannot tell them apart."
+    },
+    {
+      "id": "MAJ-03",
+      "kind": "material",
+      "invariant": "C. Review chronology is bounded on both sides",
+      "state": "An exact approval whose packet has a review by a registered Decision Owner (logged for that exact packet version) that is at or before the issuance of the approval and before the as-of time of the packet, and no review within packet.as_of <= review <= issuance; or a packet whose as-of time cannot be read.",
+      "old": "A review before the packet existed in the form it was approved on qualified: the check only looked at the upper bound.",
+      "new": "A review qualifies only if packet.as_of <= review_time <= approval.issuance_time, compared as instants, equality valid at both ends; a time that cannot be compared exactly does not qualify.",
+      "allowed": [
+        "semantic ROLE004 added for such an approval, with the message 'no Decision Owner review of packet P between its as-of time and the approval'",
+        "the message text of any ROLE004 finding, which now states the bounded rule and says, for each review of the packet by a Decision Owner that does not qualify, why (code, file and location unchanged)",
+        "for a packet whose as-of time cannot be read, the real command reports ROLE004 in addition to INP002 (INP002 and the status of the stage, INPUT ERROR, are unchanged)"
+      ],
+      "why": "An approval rests on a review of the packet it approves. A review that came before the packet's snapshot reviewed something else.",
+      "stored_states_that_satisfy_the_condition": [
+        {"state": "evaluation case CASE-ROLE-03: the review of PKT-0417 v2 by the Decision Owner comes after the approval (the upper bound, which v1.0.10 also read)", "old": ["ROLE004"], "new": ["ROLE004"], "governing": "the message text of ROLE004 only: from 'no Decision Owner reviewed packet P at or before the approval (T)' to 'no Decision Owner review of packet P between its as-of time and the approval (T): ...; the review by A at R came after the approval was issued at T'"}
+      ]
+    },
+    {
+      "id": "MAJ-04",
+      "kind": "material",
+      "invariant": "D. One effective current C02 version",
+      "state": "For the validator: at some instant that a version of one C02 record id states (a time at which it was admitted, ingested or took effect, as far as it can be read), two or more versions of the record are in force at once, each admitted and ingested by that instant and its lifecycle allowing use (state current from its effective time, or any other state until its effective time); a record or a packet that rests on a version of such a record is judged as the records now stand. For the gateway: the cited record, or an input it declares at any depth, is such a version at the time of the attempt, its versions are in conflict or cannot be put in order at that time, or another version of the record has a time that decides whether it is in force and cannot be compared exactly.",
+      "old": "Each version was judged on its own, so every one of them passed. Two current versions of one record were not a finding, and the commit check ALLOWed on either.",
+      "new": "The validator reports the conflict (LIFE008, and LIFE002 or LIFE003 where a current record or an active packet rests on a version of such a record). The commit check BLOCKs with EVIDENCE_NOT_CURRENT (a conflict or an order that cannot be established) or EVIDENCE_TIME_UNKNOWN (another version's time cannot be compared exactly). Before the later version is in force, the earlier one stays usable.",
+      "allowed": [
+        "semantic LIFE008 added, one finding for each version that is in force together with another at some instant, naming the first instant that the times which can be read show it (the findings of the validator do not depend on any attempt)",
+        "semantic LIFE002 and LIFE003 added for a current record or an active packet that rests on any version of a record whose versions are in conflict as the records now stand",
+        "gateway reason EVIDENCE_NOT_CURRENT or EVIDENCE_TIME_UNKNOWN added, only for an attempt whose cited record or declared inputs include such a version; the decision becomes BLOCK where no other reason blocked it before",
+        "a reason of a later step for the same cited record removed where an earlier step now finds the problem: the lifecycle of the inputs of a record whose own versions are in conflict, cannot be put in order, or include a version whose time cannot be compared exactly is no longer said (the code set of the decision may then be unchanged, or differ, and the message of the reasons does)",
+        "reason PRECONDITION_FAILED added only where the record that the commit check now refuses was the evidence that a precondition needed, so that the precondition no longer holds"
+      ],
+      "why": "A record id names one thing; at one instant it cannot have two current versions, and nothing may pick between them by file order or by the highest name. The conflict is reported, and evidence whose identity is in conflict is not relied on.",
+      "stored_states_that_satisfy_the_condition": [
+        {"state": "evaluation case CASE-LIN-03 (examples/13-evaluation-cases/cases.json): GR-5521 v1 is made current again while GR-5521 v2 is current", "old": ["LIN003"], "new": ["AUTH004", "LIFE002", "LIFE003", "LIFE008", "LIN003"], "governing": "MAJ-04 for LIFE008, LIFE002 and LIFE003; DERIVED-AUTH004 for AUTH004"},
+        {"state": "evaluation case CASE-LIFE-01: M3W-0417 v1 is made current again while M3W-0417 v2 is current", "old": ["LIFE002"], "new": ["AUTH004", "LIFE002", "LIFE003", "LIFE008"], "governing": "MAJ-04 for LIFE008 and LIFE003; DERIVED-AUTH004 for AUTH004; LIFE002 is the code the case always declared"}
+      ]
+    },
+    {
+      "id": "MIN-01",
+      "kind": "minor",
+      "invariant": "Times are compared as instants",
+      "state": "A packet carries a gap of its selection with one of the times of the gap (completed_at of a not_retrieved gap, time of a negative, freshness.evaluated_at of a stale gap) written as another RFC 3339 spelling of the same instant.",
+      "old": "MISS005: the packet is said to leave the gap out, because the entries were compared as text.",
+      "new": "No finding: the gap is carried. A gap that differs in anything but the spelling of an instant is still a missing gap.",
+      "allowed": ["semantic MISS005 removed for such a packet"],
+      "why": "Two spellings of one instant are one time."
+    },
+    {
+      "id": "MIN-02",
+      "kind": "minor",
+      "invariant": "A snapshot is complete as of its as-of time",
+      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly.",
+      "old": "No finding.",
+      "new": "MISS001 at the unit (/retrieval/N): a retrieval does not complete before it is attempted, and a snapshot as of one time does not contain a retrieval that completed after it.",
+      "allowed": ["semantic MISS001 added at /retrieval/N of the selection"],
+      "why": "The census of a snapshot has the same chronology as the gaps that rest on it."
+    },
+    {
+      "id": "MIN-03",
+      "kind": "minor",
+      "invariant": "RFC 6901 pointers",
+      "state": "A JSON pointer that holds a '~' that is not followed by 0 or 1 (a precondition's pointer, a claim's payload_location, a response's pointer).",
+      "old": "The pointer resolved, reading the characters literally.",
+      "new": "The pointer does not resolve (KeyError), as the patch module already decided for the pointers it follows.",
+      "allowed": ["a precondition that reads such a pointer is not satisfied (PRECONDITION_FAILED)", "semantic REF-class findings for a payload_location that does not resolve, where the check reports one"],
+      "why": "RFC 6901 defines '~0' and '~1' and nothing else after a tilde."
+    },
+    {
+      "id": "MIN-04",
+      "kind": "minor",
+      "invariant": "Messages name each record once",
+      "state": "COR001 or COR002 for origins that are wrapped by records one of which is reached through more than one cited record.",
+      "old": "The message names a wrapper twice or more.",
+      "new": "The message names each wrapper once, in the order of identities.",
+      "allowed": ["the message text of COR001 and COR002 only (code, file and location unchanged)"],
+      "why": "The message lists the records that wrap one source record; a record is listed once.",
+      "stored_states_that_satisfy_the_condition": [
+        {"state": "evaluation case CASE-COR-01: two inferences rest on the one wrapper GR-5521 v1", "old": ["COR002"], "new": ["COR002"], "governing": "the message text of COR002 only: 'wrapped by GR-5521 v1 and GR-5521 v1' (the defect itself) becomes 'GR-5521 v1'"}
+      ]
+    },
+    {
+      "id": "MIN-05",
+      "kind": "minor",
+      "invariant": "Diagnostics say what is wrong",
+      "state": "A registry review_log time that is well formed and finer than a microsecond.",
+      "old": "The registry is refused as having a time that is not an RFC 3339 time with a zone.",
+      "new": "The registry is refused as having a time finer than a microsecond, which cannot be compared exactly.",
+      "allowed": ["the message text of the input problem only (the registry is still refused)"],
+      "why": "The old message named a fault the time does not have."
+    },
+    {
+      "id": "MIN-06",
+      "kind": "minor",
+      "invariant": "The strict reader keeps its published promise",
+      "state": "A JSON document that holds a whole number n for which Decimal(repr(float(n))) != Decimal(n): a double that reads n does not print back the digits written (above 2**53, the whole numbers that are not the shortest text of their double, including a power of two such as 1152921504606846976).",
+      "old": "Accepted as an int, so that other readers read another number.",
+      "new": "Refused as input error ID000, like a fraction with more digits than a double keeps.",
+      "allowed": ["input error ID000 for such a document, naming the number"],
+      "why": "The documentation promised that the reader refuses a number that a double cannot keep; a whole number was an exception that nothing said."
+    },
+    {
+      "id": "DERIVED-AUTH004",
+      "kind": "derived",
+      "invariant": "A, B, D",
+      "state": "A receipt whose replayed attempt is in the state of MAJ-01, MAJ-02 or MAJ-04. The replay is the commit check for the receipt's proposal and grant at the time the receipt was submitted, over the ledger of the receipts before it: the attempt is in the state of MAJ-01 or MAJ-04 when the records it cites, or the inputs of those, are in that state; it is in the state of MAJ-02 when an earlier receipt in that ledger, or a rule that the replay evaluates, is.",
+      "old": "The replay allowed the attempt, so the receipt agreed with it (or blocked it, so that the receipt was reported).",
+      "new": "The receipt says an action ran that the commit check would now have blocked: AUTH004 (and the report is gone where the commit check no longer blocks).",
+      "allowed": ["semantic AUTH004 added for that receipt, or removed for a receipt whose replayed attempt the commit check no longer blocks"],
+      "why": "The receipt check replays the commit check; when the commit check changes for a state of a family above, so does the replay."
+    },
+    {
+      "id": "METADATA",
+      "kind": "metadata",
+      "invariant": "Release identity",
+      "state": "Any output that states the version or the release date of the project.",
+      "old": "1.0.10 and the date of that release",
+      "new": "1.0.11 and the date of this one",
+      "allowed": ["the version string in the JSON output of the command, in CITATION.cff, in the README and in the release pages"],
+      "why": "This is a new release."
+    }
+  ]
+}

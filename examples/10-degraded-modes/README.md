@@ -59,7 +59,7 @@ There is no data of its own: the rest of the degraded behavior is in the other f
 | The outcome of an action is unknown | The allowance stays reserved; no blind retry; reconciliation is required. | [Unknown outcome](../09-unknown-outcome/README.md) |
 | Revocation cannot be established | The action does not proceed (`REVOCATION_UNVERIFIED`). | here |
 | A time the check needs is missing or unknown | The action does not proceed: the time of the revocation check (`REVOCATION_TIME_UNKNOWN`), the issuance time of the grant (`GRANT_TIME_UNKNOWN`) or the admission time of a cited record (`EVIDENCE_TIME_UNKNOWN`). | here |
-| A cited record cannot be resolved | The action does not proceed (`EVIDENCE_UNRESOLVED`). | here |
+| A cited record, or an input it declares, cannot be resolved | The action does not proceed (`EVIDENCE_UNRESOLVED`). | here |
 | The executor starts late | An approval is time-bound; it does not stretch (`GRANT_EXPIRED`). | here |
 | The ledger and the target cannot be updated atomically | The weaker guarantee is declared in the grant, with the residual risk and the constraint on unattended operation. | [Unknown outcome](../09-unknown-outcome/README.md) |
 

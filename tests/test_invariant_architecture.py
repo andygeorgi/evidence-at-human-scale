@@ -1,0 +1,510 @@
+"""One implementation of each invariant, and every consumer using it.
+
+v1.0.10 decided each of these rules more than once (the commit check, the validator and the ledger each had a version of its own), and a fix that closed one path left its neighbor open. These tests hold the
+structure that prevents that: the rule is decided in one function, each consumer asks that function, and nothing else in the code base decides it again.
+
+The canonical functions are `gateway.resolve_declared_ancestry`, `gateway.exact_quantity`, `gateway.effective_c02_version` and `semantics.qualifying_review`. Two kinds of test are used. A spy wraps a
+canonical function, in every module that holds it, however the module imported it, and shows that a consumer calls it. A stub replaces the canonical function by one that gives a fixed answer and shows
+that the consumer's verdict follows that answer and nothing else: if a consumer kept a rule of its own, the stub would not change what it says. Source tests (on the syntax tree) list the few places that
+may touch the raw data.
+"""
+import ast
+import contextlib
+import sys
+import unittest
+from datetime import timedelta
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+from unittest import mock
+
+import support  # noqa: F401  (puts scripts/ on the path)
+
+import invariant_fixtures as fx
+import invariant_matrix as mx
+from eahs import gateway, model as model_module, semantics
+
+SCRIPTS = Path(support.REPO) / "scripts" / "eahs"
+
+
+def source_functions(path):
+    """{function name: syntax tree} for every function (and method) of a module, by its bare name; a name that is defined twice keeps the last."""
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    return {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def calls_in(node):
+    """The names of the functions that the syntax tree calls (a call of a method or a function in a module counts under its last name)."""
+    names = []
+    for item in ast.walk(node):
+        if isinstance(item, ast.Call):
+            target = item.func
+            names.append(target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else "")
+    return names
+
+
+def strings_in(node):
+    """The string literals inside a function, without its docstring."""
+    skip = None
+    body = getattr(node, "body", [])
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        skip = body[0].value
+    return [item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str) and item is not skip]
+
+
+@contextlib.contextmanager
+def replacing(name, home, replacement):
+    """The canonical function `name` of module `home` replaced by `replacement`, in every module of the package that holds it, whatever name the module gave it."""
+    real = getattr(home, name)
+    with contextlib.ExitStack() as stack:
+        for module in list(sys.modules.values()):
+            if not getattr(module, "__name__", "").startswith("eahs"):
+                continue
+            for attribute, value in list(vars(module).items()):
+                if value is real:
+                    stack.enter_context(mock.patch.object(module, attribute, replacement))
+        yield
+
+
+@contextlib.contextmanager
+def spying_on(name, home):
+    """A spy on the canonical function: it calls through and records the calls."""
+    spy = mock.Mock(wraps=getattr(home, name))
+    with replacing(name, home, spy):
+        yield spy
+
+
+def two_current():
+    scenario = fx.release_scenario()
+    fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+    fx.node(scenario, "ANC-P1", "v2", kind="leaf", admitted=fx.at(-3600 * 10 ** 6))
+    fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+    return scenario.model()
+
+
+def derived_model(present=True):
+    scenario = fx.release_scenario()
+    if present:
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+    fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+    return scenario.model()
+
+
+class Ancestry(unittest.TestCase):
+    def test_the_canonical_resolver_returns_what_resolved_and_what_did_not(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1"), ("ANC-GONE", "v1")])
+        model = scenario.model()
+        record = model.get("C02", fx.MATCH_ID, "v1")
+        found = gateway.resolve_declared_ancestry(model, record)
+        self.assertEqual([r.key for r in found.resolved], [("C02", "ANC-P1", "v1")])
+        self.assertEqual([(u.record_id, u.version, u.path, u.child) for u in found.unresolved], [("ANC-GONE", "v1", "/lineage/parent_references/1", record.key)])
+
+    def test_a_resolved_parent_is_found_once_at_any_depth_and_never_lost(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P3", "v1", kind="leaf")
+        fx.node(scenario, "ANC-P2", "v1", parents=[("ANC-P3", "v1")])
+        fx.node(scenario, "ANC-P1", "v1", parents=[("ANC-P2", "v1"), ("ANC-P3", "v1")])
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+        model = scenario.model()
+        found = gateway.resolve_declared_ancestry(model, model.get("C02", fx.MATCH_ID, "v1"))
+        self.assertEqual([r.id for r in found.resolved], ["ANC-P1", "ANC-P2", "ANC-P3"], "nearest first, once each")
+        self.assertEqual(found.unresolved, [])
+
+    def test_a_declaration_that_cannot_be_read_is_unresolved_and_never_dropped(self):
+        for damage in ("not_a_list", "absent"):
+            with self.subTest(damage):
+                model = mx.ancestry_model({"nodes": {"R": {"damage": damage}}})
+                found = gateway.resolve_declared_ancestry(model, model.get("C02", fx.MATCH_ID, "v1"))
+                self.assertEqual([u.path for u in found.unresolved], ["/lineage/parent_references"] if damage == "not_a_list" else ["/lineage"])
+
+    def test_each_declaration_that_cannot_be_read_is_an_unresolved_entry_of_its_own_and_the_parents_that_can_be_read_stay(self):
+        row = next(r for r in mx.rows("ancestry") if r["id"] == "A36")
+        model = mx.ancestry_model(row)
+        found = gateway.resolve_declared_ancestry(model, model.get("C02", fx.MATCH_ID, "v1"))
+        self.assertEqual([r.id for r in found.resolved], ["ANC-P1"])
+        self.assertEqual([(u.path, u.record_id, u.version) for u in found.unresolved], [("/lineage/parent_references/1", 5, "v1"), ("/lineage/parent_references/2", 6, "v1")])
+        reasons = [r.message for r in fx.decide(model).reasons if r.code == "EVIDENCE_UNRESOLVED"]
+        self.assertEqual(len(reasons), 2, "one reason for each declaration: " + str(reasons))
+        self.assertTrue(any("/lineage/parent_references/1" in m for m in reasons) and any("/lineage/parent_references/2" in m for m in reasons), reasons)
+
+    def test_an_empty_list_of_extra_declarations_adds_none(self):
+        row = next(r for r in mx.rows("ancestry") if r["id"] == "A35")
+        model = mx.ancestry_model(row)
+        found = gateway.resolve_declared_ancestry(model, model.get("C02", fx.MATCH_ID, "v1"))
+        self.assertEqual((found.resolved, found.unresolved), ([], []))
+
+    def test_every_commit_path_reads_ancestry_from_the_canonical_resolver(self):
+        model = derived_model()
+        record = model.get("C02", fx.MATCH_ID, "v1")
+        paths = {
+            "evaluate_commit": lambda: fx.decide(model),
+            "usable_at": lambda: gateway.usable_at(record, fx.ATTEMPT_AT, model),
+            "input_availability_problems": lambda: gateway.input_availability_problems(model, record, fx.ATTEMPT_AT),
+            "input_lifecycle_problems": lambda: gateway.input_lifecycle_problems(model, record, fx.ATTEMPT_AT),
+            "declared_inputs": lambda: gateway.declared_inputs(model, record),
+        }
+        for name, run in paths.items():
+            with self.subTest(name), spying_on("resolve_declared_ancestry", gateway) as spy:
+                run()
+                self.assertTrue(spy.called, "%s decides what the record rests on without asking the canonical resolver" % name)
+
+    def test_every_semantic_check_reads_ancestry_from_the_canonical_resolver(self):
+        model = derived_model()
+        record = model.get("C02", fx.MATCH_ID, "v1")
+        paths = {
+            "ancestors": lambda: semantics.ancestors(model, record),
+            "origins": lambda: semantics.origins(model, record),
+            "roots": lambda: semantics.roots(model, record),
+            "check_lineage": lambda: semantics.check_lineage(model),
+            "check_lifecycle": lambda: semantics.check_lifecycle(model),
+            "check_references": lambda: semantics.check_references(model),
+        }
+        for name, run in paths.items():
+            with self.subTest(name), spying_on("resolve_declared_ancestry", gateway) as spy:
+                run()
+                self.assertTrue(spy.called, "%s resolves parents without asking the canonical resolver" % name)
+
+    def test_a_consumer_does_not_keep_a_rule_of_its_own_for_a_missing_parent(self):
+        """A stub that says every parent resolved removes the unresolved-parent block: the block comes from the canonical resolver and from nowhere else."""
+        model = derived_model(present=False)
+        self.assertEqual(fx.outcome(fx.decide(model))[0], "BLOCK")
+        real = gateway.resolve_declared_ancestry
+
+        def says_nothing_is_missing(model_, record, *args, **kwargs):
+            found = real(model_, record, *args, **kwargs)
+            found.unresolved = []
+            return found
+        with replacing("resolve_declared_ancestry", gateway, says_nothing_is_missing):
+            self.assertEqual(fx.outcome(fx.decide(model)), ("ALLOW", []))
+
+    def test_a_consumer_does_not_keep_a_rule_of_its_own_for_a_parent_that_resolved(self):
+        """And a stub that says a parent is missing blocks a record whose parents all exist: nothing else decides that a parent exists."""
+        model = derived_model(present=True)
+        self.assertEqual(fx.outcome(fx.decide(model)), ("ALLOW", []))
+        real = gateway.resolve_declared_ancestry
+
+        def says_a_parent_is_missing(model_, record, *args, **kwargs):
+            found = real(model_, record, *args, **kwargs)
+            if found.resolved:
+                found.unresolved = [gateway.Unresolved(record.key, "/lineage/parent_references/0", "ANC-STUB", "v1")]
+            return found
+        with replacing("resolve_declared_ancestry", gateway, says_a_parent_is_missing):
+            self.assertEqual(fx.outcome(fx.decide(model))[0], "BLOCK")
+
+    def test_nothing_else_reads_the_parents_a_record_declares(self):
+        """The raw list of parent references is read by the resolver, and by the checks that judge the declaration itself (LIN004, LIN006 and LIN007 count or compare what is written)."""
+        allowed = {"gateway.py": {"resolve_declared_ancestry"}, "semantics.py": {"check_lineage"}, "model.py": {"iter_refs"}}
+        found = {}
+        for path in sorted(SCRIPTS.glob("*.py")):
+            for name, node in source_functions(path).items():
+                if any("parent_references" in text for text in strings_in(node)):
+                    found.setdefault(path.name, set()).add(name)
+        for module, names in found.items():
+            self.assertLessEqual(names, allowed.get(module, set()), "%s reads the parent references outside the resolver" % module)
+
+    def test_the_availability_check_of_a_packet_does_not_read_unresolved_parents(self):
+        """A packet that rests on a record with an unresolved parent is reported by the reference check, and not as a packet that rests on something that was not available."""
+        scenario = fx.Scenario()
+        scenario.edit(("C02", "M3W-0417", "v2"), lambda d: d["lineage"]["parent_references"].append({"record_id": "GONE-PARENT", "version": "v1"}))
+        found = {f.code for f in semantics.run_all(scenario.model())}
+        self.assertIn("REF001", found)
+        self.assertNotIn("PKT007", found)
+
+
+class TheDiagnosticsNameWhatIsWrong(unittest.TestCase):
+    def test_each_unresolved_parent_is_one_reason_naming_its_identity_and_its_place(self):
+        def decision(parents, order=None):
+            scenario = fx.release_scenario()
+            fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+            fx.node(scenario, "ANC-P2", "v1", parents=[("ANC-DEEP-GONE", "v7")])
+            fx.node(scenario, fx.MATCH_ID, "v1", parents=parents)
+            return [r.message for r in fx.decide(scenario.model(order=order)).reasons if r.code == "EVIDENCE_UNRESOLVED"]
+        parents = [("ANC-GONE", "v1"), ("ANC-P1", "v1"), ("ANC-P2", "v1")]
+        messages = decision(parents)
+        self.assertEqual(len(messages), 2, "one reason for each declaration that does not resolve")
+        self.assertTrue(any("ANC-GONE v1" in m and "/lineage/parent_references/0" in m and "M3W-ANC v1" in m for m in messages), messages)
+        self.assertTrue(any("ANC-DEEP-GONE v7" in m and "/lineage/parent_references/0" in m and "ANC-P2 v1" in m for m in messages), messages)
+        reversed_messages = decision(list(reversed(parents)))
+        self.assertEqual(len(reversed_messages), 2)
+        self.assertTrue(any("ANC-GONE v1" in m and "/lineage/parent_references/2" in m for m in reversed_messages), "the same identity, now declared in the third place: " + str(reversed_messages))
+        self.assertEqual(decision(parents, order="reversed"), messages, "the order the records were read in decides nothing")
+
+    def test_a_conflict_names_the_versions_that_are_current_and_the_instant_it_starts(self):
+        model = two_current()
+        found = [f for f in semantics.check_lifecycle(model) if f.code == "LIFE008"]
+        self.assertEqual(sorted((f.file.replace("\\", "/").rsplit("/", 1)[-1], f.location) for f in found), [("c02-ANC-P1-v1.json", "/lifecycle"), ("c02-ANC-P1-v2.json", "/lifecycle")], "one finding for each version in force")
+        for finding in found:
+            for part in ("ANC-P1", "v1", "v2", "2026-11-23T15:00:05Z"):
+                self.assertIn(part, finding.message)
+
+    def test_a_conflict_that_started_later_is_found_from_the_instant_it_holds(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+        fx.node(scenario, "ANC-P1", "v2", kind="leaf", admitted=fx.at(3600 * 10 ** 6))
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+        found = [f for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE008"]
+        self.assertTrue(found)
+        for finding in found:
+            self.assertIn("2026-11-23T17:00:05Z", finding.message)
+
+    def test_the_commit_check_names_the_record_whose_versions_are_in_conflict(self):
+        reasons = [r.message for r in fx.decide(two_current()).reasons if r.code == "EVIDENCE_NOT_CURRENT"]
+        self.assertEqual(len(reasons), 1)
+        for part in ("ANC-P1", "v1", "v2"):
+            self.assertIn(part, reasons[0])
+
+    def test_every_version_that_is_ever_in_force_together_with_another_is_reported_once_at_its_first_instant(self):
+        row = next(r for r in mx.rows("effective_version") if r["id"] == "D27")
+        found = [f for f in semantics.check_lifecycle(mx.version_model(row)) if f.code == "LIFE008"]
+        files = [f.file.replace("\\", "/").rsplit("/", 1)[-1] for f in found]
+        self.assertEqual(len(found), 3, "one finding for each version, and not one for the first overlap only, and none twice: " + str(files))
+        self.assertEqual(sorted(files), ["c02-ANC-P1-v1.json", "c02-ANC-P1-v2.json", "c02-ANC-P1-v3.json"])
+        by_file = dict(zip(files, (f.message for f in found)))
+        self.assertIn("2026-11-23T12:00:05Z", by_file["c02-ANC-P1-v1.json"])
+        self.assertIn("2026-11-23T12:00:05Z", by_file["c02-ANC-P1-v2.json"])
+        self.assertIn("2026-11-23T15:00:05Z", by_file["c02-ANC-P1-v3.json"])
+
+    def test_the_instant_named_is_the_first_one_that_the_readable_times_establish_and_the_message_claims_no_more(self):
+        row = next(r for r in mx.rows("effective_version") if r["id"] == "D32")
+        found = [f for f in semantics.check_lifecycle(mx.version_model(row)) if f.code == "LIFE008"]
+        files = sorted(f.file.replace("\\", "/").rsplit("/", 1)[-1] for f in found)
+        self.assertEqual(files, ["c02-ANC-P1-v1.json", "c02-ANC-P1-v2.json"], "v3 is never shown to be in force, so it is not one of the versions reported")
+        for finding in found:
+            self.assertIn("2026-11-23T15:00:05Z", finding.message, "v2 is admitted at 15:00:05Z, the first instant at which two versions are shown to be in force")
+            self.assertNotIn("2026-11-23T14:00:05", finding.message, "v3 was admitted earlier, but its effective time cannot be compared exactly, so no overlap with it is claimed")
+            self.assertIn("times that can be read", finding.message, "the message says what the instant rests on")
+
+    def test_each_unresolved_declaration_is_a_reference_finding_at_its_own_place(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+        fx.node(scenario, "ANC-P2", "v1", parents=[("ANC-DEEP-GONE", "v7")])
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-GONE", "v1"), ("ANC-P1", "v1"), ("ANC-P2", "v1"), ("ANC-GONE", "v2")])
+        self.assertEqual(fx.findings(scenario.model(), "REF001"), [("REF001", "c02-ANC-P2-v1.json", "/lineage/parent_references/0"), ("REF001", "c02-M3W-ANC-v1.json", "/lineage/parent_references/0"),
+                                                                    ("REF001", "c02-M3W-ANC-v1.json", "/lineage/parent_references/3")])
+
+
+class Quantities(unittest.TestCase):
+    ENTRY_STATES = ("B03", "B19", "B06", "B27", "B01", "B28")
+
+    def entry_of(self, row_id):
+        row = next(r for r in mx.rows("exact_quantity") if r["id"] == row_id)
+        model = mx.quantity_model(row)
+        return fx.ledger_entry(model, row["flow"]), row
+
+    def test_the_ledger_holds_a_whole_number_as_an_integer_and_any_other_as_an_exact_fraction(self):
+        for row_id in self.ENTRY_STATES:
+            with self.subTest(row_id):
+                entry, _ = self.entry_of(row_id)
+                self.assertIsInstance(entry.quantity, (int, Fraction))
+                self.assertNotIsInstance(entry.quantity, bool)
+                if isinstance(entry.quantity, Fraction):
+                    self.assertNotEqual(entry.quantity.denominator, 1)
+
+    def test_a_quantity_that_a_double_cannot_hold_survives_the_ledger(self):
+        entry, _ = self.entry_of("B03")
+        self.assertEqual(entry.quantity, Fraction(19) + Fraction(1, 10 ** 17))
+        self.assertGreater(entry.quantity, 19)
+        far, _ = self.entry_of("B28")
+        self.assertEqual(far.quantity, Fraction(19) + Fraction(1, 10 ** 200))
+
+    def test_two_descriptions_of_one_attempt_are_compared_exactly_and_the_larger_is_kept_whole(self):
+        """`max` over a float and a `Fraction` reads the binary value of the float: 0.1 would outrank 1/10 + 10**-20, which is larger as written."""
+        def written(value):
+            return Fraction(Decimal(repr(value))) if isinstance(value, float) else Fraction(value)
+        small = gateway.LedgerEntry("G", "scope", "EUR", 0.1, "consumed", None, "RCP-1")
+        large = gateway.LedgerEntry("G", "scope", "EUR", Fraction(1, 10) + Fraction(1, 10 ** 20), "reserved", None, "RCP-2")
+        for first, second in ((small, large), (large, small)):
+            with self.subTest(first=first.receipt):
+                merged = gateway._one_attempt(first, second)
+                self.assertEqual(written(merged.quantity), Fraction(1, 10) + Fraction(1, 10 ** 20))
+                self.assertEqual(merged.state, "reserved")
+        unlimited = gateway.LedgerEntry("G", "scope", "EUR", float("inf"), "reserved", None, "RCP-3")
+        for first, second in ((unlimited, large), (large, unlimited)):
+            with self.subTest(unlimited_first=first is unlimited):
+                self.assertEqual(gateway._one_attempt(first, second).quantity, float("inf"), "an amount that could not be read stays without limit")
+
+    def test_a_fractional_amount_does_not_lose_the_increment_of_a_second_description_of_the_attempt(self):
+        """The prior attempt states 0.1 EUR and is described twice: by effects that add up to what it states (the ledger holds the stated 0.1 as a double) and by effects that exceed it by 1e-20 (held as an exact
+        fraction). Python reads the binary value of 0.1 when it compares the double with the fraction, so 0.1 would outrank 1/10 + 10**-20. The larger description wins, whichever receipt comes first, and the
+        new action of 0.1 EUR under an allowance of 0.2 is over it."""
+        for small, large in (("PRIOR", "PRIOR2"), ("PRIOR2", "PRIOR")):
+            with self.subTest(larger=large):
+                scenario = fx.Scenario()
+                scenario.edit(fx.RELEASE, lambda d: next(p for p in d["action"]["typed_parameters"] if p["name"] == "amount_eur").__setitem__("value", fx.number("0.1")))
+                fx.set_cap(scenario, "release", "0.2")
+                fx.add_prior_receipt(scenario, "release", ["0.1"], name=small, attempt="PRIOR")
+                fx.add_prior_receipt(scenario, "release", ["0.1", "1e-20"], name=large, attempt="PRIOR")
+                model = scenario.model()
+                entry = fx.ledger_entry(model, "release")
+                self.assertEqual(fx.exact_text(entry.quantity), "0.10000000000000000001", "the attempt is held once, at the larger description, to the last digit")
+                self.assertEqual(entry.state, "consumed")
+                decision = fx.decide(model)
+                self.assertFalse(decision.allow, "0.1 and 0.1 and 1e-20 are more than 0.2")
+                self.assertEqual(sorted(set(decision.codes)), ["CUMULATIVE_LIMIT"])
+
+    def test_the_decision_does_not_read_the_display_form_of_a_sum(self):
+        """`_plain` makes the number that is shown (the reservation's `counted_before`). Corrupting it changes what is shown and nothing that is decided."""
+        def corrupt(value):
+            return -1.5
+        for row in mx.rows("exact_quantity"):
+            if row["flow"] == "equality":
+                continue
+            with self.subTest(row["id"]):
+                spec = fx.FLOWS[row["flow"]]
+                model = mx.quantity_model(row)
+                before = fx.decide(model, spec["at"], spec["proposal"], spec["grant"])
+                entry_before = fx.ledger_entry(model, row["flow"])
+                with mock.patch.object(gateway, "_plain", corrupt):
+                    after = fx.decide(model, spec["at"], spec["proposal"], spec["grant"])
+                    entry_after = fx.ledger_entry(model, row["flow"])
+                self.assertEqual((before.allow, before.codes), (after.allow, after.codes))
+                self.assertEqual(None if entry_before is None else entry_before.quantity, None if entry_after is None else entry_after.quantity)
+
+    def test_no_function_that_accumulates_or_compares_quantities_converts_one_to_a_double(self):
+        functions = source_functions(SCRIPTS / "gateway.py")
+        for name in ("_known_effects", "_one_attempt", "ledger_from_receipts", "_used", "_over", "exact_quantity"):
+            with self.subTest(name):
+                node = functions[name]
+                converted = [item for item in ast.walk(node) if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in ("float", "_plain")]
+                for call in converted:
+                    argument = call.args[0] if call.args else None
+                    self.assertTrue(call.func.id == "float" and isinstance(argument, ast.Constant) and argument.value == "inf",
+                                    "%s converts a quantity with %s(...) at line %d" % (name, call.func.id, call.lineno))
+
+    def test_a_quantity_is_made_exact_in_one_place(self):
+        """The shortest-decimal reading of a number is `exact_quantity`. Nothing else builds a Fraction from the text of a float."""
+        for path in sorted(SCRIPTS.glob("*.py")):
+            for name, node in source_functions(path).items():
+                if name == "exact_quantity":
+                    continue
+                for call in ast.walk(node):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "Fraction":
+                        self.assertNotIn("repr", ast.dump(call), "%s in %s builds a Fraction from repr(...) itself" % (name, path.name))
+
+    def test_the_quantity_function_is_exact_for_what_the_strict_reader_accepts(self):
+        for text, expected in (("0.1", Fraction(1, 10)), ("19", Fraction(19)), ("1e-17", Fraction(1, 10 ** 17)), ("1.3", Fraction(13, 10)), ("1e22", Fraction(10 ** 22)), ("2251799813685248.5", Fraction(4503599627370497, 2))):
+            with self.subTest(text):
+                self.assertEqual(gateway.exact_quantity(model_module.loads_strict(text)), expected)
+        self.assertEqual(gateway.exact_quantity(model_module.loads_strict("2251799813685248.5")) + gateway.exact_quantity(model_module.loads_strict("0.125")), Fraction(2251799813685248625, 1000), "an exact sum is not itself a number of the reader")
+        self.assertEqual(gateway.exact_quantity(Fraction(1, 3)), Fraction(1, 3))
+        self.assertEqual(gateway.exact_quantity(10 ** 400), Fraction(10 ** 400))
+
+    def test_a_rule_compares_numbers_as_they_are_written(self):
+        for first, second, expected in ((1e23, 10 ** 23, True), (10 ** 23, 1e23, True), (18400, 18400.0, True), (0.1, 0.1, True), (1e23, 10 ** 23 + 1, False), (True, 1, False), (1, True, False), (0, False, False),
+                                        ({"a": [1e23, 0.5]}, {"a": [10 ** 23, 0.5]}, True), ({"a": [1e23]}, {"a": [10 ** 23 + 1]}, False), ([1], [1, 1], False)):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(gateway.same_value(first, second), expected)
+
+
+class ReviewChronology(unittest.TestCase):
+    def row(self, row_id):
+        return next(r for r in mx.rows("review_chronology") if r["id"] == row_id)
+
+    def test_the_accountability_check_asks_the_canonical_function_for_every_candidate_row(self):
+        model, entries = mx.review_model(self.row("C10"))
+        with spying_on("qualifying_review", semantics) as spy:
+            semantics.check_accountability(model)
+        self.assertGreaterEqual(spy.call_count, 1)
+
+    def test_a_stub_that_says_no_review_qualifies_is_the_whole_verdict(self):
+        model, _ = mx.review_model(self.row("C03"))
+        self.assertNotIn("ROLE004", {f.code for f in semantics.check_accountability(model)})
+        with replacing("qualifying_review", semantics, lambda *a, **k: semantics.ReviewVerdict(False, "stub")):
+            self.assertIn("ROLE004", {f.code for f in semantics.check_accountability(model)})
+
+    def test_a_stub_that_says_every_review_qualifies_is_the_whole_verdict_too(self):
+        model, _ = mx.review_model(self.row("C01"))
+        self.assertIn("ROLE004", {f.code for f in semantics.check_accountability(model)})
+        with replacing("qualifying_review", semantics, lambda *a, **k: semantics.ReviewVerdict(True, "")):
+            self.assertNotIn("ROLE004", {f.code for f in semantics.check_accountability(model)})
+
+    def test_no_other_function_compares_a_review_time(self):
+        functions = source_functions(SCRIPTS / "semantics.py")
+        self.assertNotIn("_at_or_before", functions, "the old chronology helper is gone: the canonical function decides")
+        self.assertFalse({"parse_time", "_at_or_before"} & set(calls_in(functions["check_accountability"])), "the accountability check reads no review time itself")
+
+
+class EffectiveVersion(unittest.TestCase):
+    def test_the_canonical_function_answers_none_one_conflict_or_unordered(self):
+        model = two_current()
+        answer = gateway.effective_c02_version(model, "ANC-P1", fx.ATTEMPT_AT)
+        self.assertEqual((answer.status, list(answer.versions), list(answer.unreadable)), ("CONFLICT", ["v1", "v2"], []))
+        self.assertEqual(gateway.effective_c02_version(model, "ANC-P1", fx.at(-2 * 3600 * 10 ** 6)).status, "ONE")
+        self.assertEqual(gateway.effective_c02_version(model, "ANC-P1", fx.at(-7 * 3600 * 10 ** 6)).status, "NONE")
+        self.assertEqual(gateway.effective_c02_version(model, "ANC-NOT-THERE", fx.ATTEMPT_AT).status, "NONE")
+
+    def test_the_commit_check_and_the_validator_ask_it(self):
+        model = two_current()
+        with spying_on("effective_c02_version", gateway) as spy:
+            fx.decide(model)
+        self.assertTrue(spy.called, "the commit check judges what a version rests on without the canonical function")
+        with spying_on("effective_c02_version", gateway) as spy:
+            semantics.check_lifecycle(model)
+        self.assertTrue(spy.called, "the lifecycle check finds conflicts without the canonical function")
+
+    def test_the_precondition_evidence_check_asks_it(self):
+        model = two_current()
+        record = model.get("C02", fx.MATCH_ID, "v1")
+        with spying_on("effective_c02_version", gateway) as spy:
+            gateway.usable_at(record, fx.ATTEMPT_AT, model)
+        self.assertTrue(spy.called)
+
+    def test_a_stub_that_says_one_version_stands_removes_the_conflict_in_both_components(self):
+        """The conflict is found by the canonical function and by nothing that consumers kept for themselves."""
+        model = two_current()
+        self.assertEqual(fx.outcome(fx.decide(model))[0], "BLOCK")
+        self.assertIn("LIFE008", {f.code for f in semantics.check_lifecycle(model)})
+
+        def one(model_, record_id, at=None):
+            return gateway.EffectiveVersion("ONE", ("v1",), ())
+        with replacing("effective_c02_version", gateway, one):
+            self.assertEqual(fx.outcome(fx.decide(model)), ("ALLOW", []))
+            self.assertNotIn("LIFE008", {f.code for f in semantics.check_lifecycle(model)})
+
+    def test_a_stub_that_says_conflict_blocks_a_record_that_has_one_version(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+        model = scenario.model()
+        self.assertEqual(fx.outcome(fx.decide(model)), ("ALLOW", []))
+
+        def conflict(model_, record_id, at=None):
+            return gateway.EffectiveVersion("CONFLICT", ("v1", "v2"), ()) if record_id == "ANC-P1" else gateway.EffectiveVersion("ONE", (), ())
+        with replacing("effective_c02_version", gateway, conflict):
+            self.assertEqual(fx.outcome(fx.decide(model))[0], "BLOCK")
+
+    def test_the_answer_changes_only_at_the_times_the_canonical_module_lists(self):
+        """`c02_change_times` lists every instant at which a conflict can start or end, and the validator asks the canonical function at each of them. If the answer could change between two of them, a conflict could be missed:
+        so the answer is the same from one listed time up to the next, for every row of the matrix."""
+        def answer(model, moment):
+            found = gateway.effective_c02_version(model, "ANC-P1", moment)
+            return (found.status, found.versions, found.unreadable)
+        one_microsecond = timedelta(microseconds=1)
+        for row in mx.rows("effective_version"):
+            with self.subTest(row["id"]):
+                model = mx.version_model(row)
+                times = gateway.c02_change_times(model, "ANC-P1")
+                self.assertEqual(times, sorted(set(times)), "earliest first, and each time once")
+                for earlier, later in zip(times, times[1:]):
+                    for moment in (earlier + one_microsecond, later - one_microsecond):
+                        if earlier <= moment < later:
+                            self.assertEqual(answer(model, moment), answer(model, earlier), "the answer changed between %s and %s" % (earlier, later))
+                if times:
+                    self.assertEqual(answer(model, None), answer(model, times[-1]), "after the last listed time the answer is the answer as the records now stand")
+
+    def test_the_version_that_stands_does_not_depend_on_the_order_the_records_are_given_in(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf")
+        fx.node(scenario, "ANC-P1", "v2", kind="leaf", admitted=fx.at(-3600 * 10 ** 6))
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+        forward, backward = scenario.model(), scenario.model(order="reversed")
+        for moment in (fx.at(-7 * 3600 * 10 ** 6), fx.at(-2 * 3600 * 10 ** 6), fx.ATTEMPT_AT):
+            first = gateway.effective_c02_version(forward, "ANC-P1", moment)
+            second = gateway.effective_c02_version(backward, "ANC-P1", moment)
+            self.assertEqual((first.status, first.versions, first.unreadable), (second.status, second.versions, second.unreadable))
+
+
+if __name__ == "__main__":
+    unittest.main()

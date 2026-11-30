@@ -17,13 +17,15 @@ import json
 import math
 import re
 from collections import Counter
+from dataclasses import dataclass
+from datetime import timezone
 from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Set, Tuple
 
 from .disclosure import Decision, Viewer, binding_problems, differences, gap_entry, may_know, retrieval_entry
 from .findings import Finding, doc_for_contract
-from .gateway import (GATE_CODES, TERMINAL_OUTCOMES, age_hours, attempt_of, availability_problem, evaluate_commit, freshness_max_age, in_order, input_availability_problems, is_current_at, ledger_from_receipts,
-                      parse_time, receipt_chains, regressive_receipt_versions, same_instant, same_value)
+from .gateway import (GATE_CODES, TERMINAL_OUTCOMES, age_hours, attempt_of, availability_problem, c02_change_times, effective_c02_version, evaluate_commit, freshness_max_age, in_order, input_availability_problems,
+                      is_current_at, ledger_from_receipts, parse_time, receipt_chains, regressive_receipt_versions, resolve_declared_ancestry, same_instant, same_value)
 from .model import IDENTITY, Instance, Model, Ref, claims_of, duplicate_claim_ids, is_later, iter_refs, payload_object_of, resolve_pointer, version_key, version_problems
 
 DOC_EVIDENCE = "architecture/evidence-semantics.md"
@@ -45,9 +47,12 @@ def check_references(model: Model) -> List[Finding]:
             out.append(_f("REF008", "claim_id %r is carried by %d claims of %s %s (claims %s): a claim reference names one claim of an exact version, so a claim_id identifies one claim within a version, and the claims are not told apart by their order" % (
                 claim_id, len(positions), rec.id, rec.version, ", ".join(str(p) for p in positions)), rec, "/content/claims", DOC_EVIDENCE))
     for inst in model.instances.values():
+        # A parent that a record declares is resolved by the canonical resolver, and the reference check reports the ones it does not resolve: one decision, not a second lookup of its own.
+        declared = {d.path: d for d in resolve_declared_ancestry(model, inst).declarations if d.owner == inst.key} if inst.contract == "C02" else {}
         for ref in iter_refs(inst.data):
             if ref.kind in ("evidence", "support"):
-                target = model.get("C02", ref.record_id, ref.version)
+                declaration = declared.get(ref.path)
+                target = declaration.parent if declaration is not None else model.get("C02", ref.record_id, ref.version)
                 if target is None:
                     out.append(_f("REF001", "no C02 record %s %s: references name an exact version, never 'latest'" % (ref.record_id, ref.version or "(no version stated)"), inst, ref.path, DOC_EVIDENCE))
                     continue
@@ -132,33 +137,25 @@ def _check_retrieval_reference(model: Model, inst: Instance, ref) -> List[Findin
 
 # --------------------------------------------------------------------------- lineage
 
-def _parents(model: Model, rec: Instance) -> List[Instance]:
-    out = []
-    for p in rec.data["lineage"]["parent_references"]:
-        parent = model.get("C02", p["record_id"], p["version"])
-        if parent is not None:
-            out.append(parent)
+def ancestors(model: Model, rec: Instance) -> Dict[Tuple[str, str, str], Instance]:
+    """The records that `rec` rests on, by key: its declared ancestry as `gateway.resolve_declared_ancestry` finds it, nearest first, and the record itself when it is among its own ancestors.
+
+    This is a view of the canonical resolver and decides nothing of its own: a parent that does not resolve is not a record to be found here (`REF001` reports it, and the commit check blocks on it).
+    """
+    found = resolve_declared_ancestry(model, rec)
+    out: Dict[Tuple[str, str, str], Instance] = {a.key: a for a in found.resolved}
+    if found.cyclic:
+        out[rec.key] = rec
     return out
 
 
-def ancestors(model: Model, rec: Instance) -> Dict[Tuple[str, str, str], Instance]:
-    seen: Dict[Tuple[str, str, str], Instance] = {}
-    stack = list(_parents(model, rec))
-    while stack:
-        cur = stack.pop()
-        if cur.key in seen:
-            continue
-        seen[cur.key] = cur
-        stack.extend(_parents(model, cur))
-    return seen
-
-
 def _root_records(model: Model, rec: Instance) -> List[Instance]:
-    """The records a derivation ultimately rests on: the records of its ancestry that name no parent (the record itself if it names none)."""
-    anc = ancestors(model, rec)
-    if not anc:
+    """The records a derivation ultimately rests on: the records of its ancestry that declare no parent (the record itself if it has no ancestry)."""
+    found = resolve_declared_ancestry(model, rec)
+    if not found.resolved and not found.cyclic:
         return [rec]
-    return [a for a in anc.values() if not a.data["lineage"]["parent_references"]]
+    declaring = {d.owner for d in found.declarations}
+    return [a for a in found.resolved + ([rec] if found.cyclic else []) if a.key not in declaring]
 
 
 def roots(model: Model, rec: Instance) -> Set[Tuple[str, str]]:
@@ -251,22 +248,23 @@ def _check_parents_available(model: Model, rec: Instance) -> List[Finding]:
     """A declared parent is an input the record was derived from, so it was available when the record was admitted.
 
     A parent is available from the later of its admission and its ingestion, and equality counts (the rule of the commit check, `gateway.availability_problem`). The time compared is the admission of
-    the derived record, as instants. Only the availability of a parent that exists is judged (REF001 reports one that does not), and only the parents that the record declares: an input of a producer
-    that computes outside the records (`inputs: outside_records`) is not a record of the set and is not made one here. The time of the event a parent describes does not matter.
+    the derived record, as instants. Only the availability of a parent that exists is judged (REF001 reports one that does not), and only the parents that the record declares, as the canonical resolver reads them
+    (`gateway.resolve_declared_ancestry`): an input of a producer that computes outside the records (`inputs: outside_records`) is not a record of the set and is not made one here. The time of the event a parent
+    describes does not matter.
     """
     out: List[Finding] = []
     stated = rec.data["producer_admission"].get("admission_time")
     admitted = parse_time(stated)
-    for i, p in enumerate(rec.data["lineage"]["parent_references"]):
-        parent = model.get("C02", p["record_id"], p["version"])
-        if parent is None or parent.key == rec.key:
+    for declaration in resolve_declared_ancestry(model, rec).declarations:
+        parent = declaration.parent
+        if declaration.owner != rec.key or parent is None or parent.key == rec.key:
             continue
         if admitted is None:
-            out.append(_f("LIN008", "the admission time of this record (%r) cannot be compared exactly, so it cannot be shown that its parent %s %s was available when it was admitted" % (stated, parent.id, parent.version), rec, "/lineage/parent_references/%d" % i, DOC_LINEAGE))
+            out.append(_f("LIN008", "the admission time of this record (%r) cannot be compared exactly, so it cannot be shown that its parent %s %s was available when it was admitted" % (stated, parent.id, parent.version), rec, declaration.path, DOC_LINEAGE))
             continue
         problem = availability_problem(parent, admitted, "this record's admission at %s" % stated)
         if problem is not None:
-            out.append(_f("LIN008", "a parent is an input that the record was derived from, so it was available when the record was admitted: %s" % problem.message, rec, "/lineage/parent_references/%d" % i, DOC_LINEAGE))
+            out.append(_f("LIN008", "a parent is an input that the record was derived from, so it was available when the record was admitted: %s" % problem.message, rec, declaration.path, DOC_LINEAGE))
     return out
 
 
@@ -360,8 +358,53 @@ def _check_version_order(model: Model) -> List[Finding]:
     return out
 
 
+def _versions_in_conflict(model: Model, rec: Instance) -> Tuple[str, ...]:
+    """The versions of the record of `rec` that are in force together as the records now stand (after every time that they state), or () when they are not in conflict.
+
+    This is the question of invariant D asked once of the canonical function (`gateway.effective_c02_version`), for every check that asks whether something rests on a version of a conflicted record (LIFE002 and
+    LIFE003). It applies to any version of such a record, including one whose own time cannot be compared exactly: the conflict is a fact about the record, and nothing that rests on one of its versions is settled while it stands.
+    """
+    answer = effective_c02_version(model, rec.id)
+    return answer.versions if answer.status == "CONFLICT" else ()
+
+
+def _instant_text(moment) -> str:
+    """An instant as UTC text, to the microsecond only where it has one: 2026-11-23T15:00:05Z, 2026-11-23T15:00:05.000001Z."""
+    text = moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    return text + (".%06dZ" % moment.microsecond if moment.microsecond else "Z")
+
+
+def _check_version_conflicts(model: Model) -> List[Finding]:
+    """Two versions of one C02 record that are in force at the same instant are a lifecycle conflict (LIFE008): one finding for each version that is ever in force together with another, at the first instant that the times that
+    can be read show it.
+
+    The record is asked at every time at which one of its versions was admitted, ingested or took effect (`gateway.c02_change_times`), and the canonical function decides (`gateway.effective_c02_version`): a version that cannot be
+    shown to be in force, because a time of it cannot be compared exactly, is never reported, and may have overlapped earlier than the instant named. A conflict that has ended is still reported, as an audit finding: it does not
+    take away that the one version still in force can be used. Nothing says which version stood, no supersession is invented, and the validator corrects nothing.
+    """
+    out: List[Finding] = []
+    for record_id in sorted({rec.id for rec in model.of("C02")}):
+        versions = model.versions("C02", record_id)
+        if len(versions) < 2:
+            continue
+        first: Dict[str, tuple] = {}
+        for moment in c02_change_times(model, record_id):
+            answer = effective_c02_version(model, record_id, moment)
+            if answer.status == "CONFLICT":
+                for name in answer.versions:
+                    first.setdefault(name, (moment, answer.versions))
+        for inst in versions:
+            if inst.version in first:
+                moment, together = first[inst.version]
+                others = ", ".join(name for name in together if name != inst.version)
+                out.append(_f("LIFE008", "%s %s is in force together with %s of %s from %s (the first instant that the times that can be read show it): two versions that are current at the same time are a lifecycle conflict, "
+                                         "nothing here says which one stands, and no supersession is assumed" % (inst.id, inst.version, others, inst.id, _instant_text(moment)), inst, "/lifecycle", DOC_LINEAGE))
+    return out
+
+
 def check_lifecycle(model: Model) -> List[Finding]:
     out: List[Finding] = _check_version_order(model)
+    out.extend(_check_version_conflicts(model))
     for rec in model.of("C02"):
         lc = rec.data["lifecycle"]
         if lc["state"] == "superseded":
@@ -370,15 +413,22 @@ def check_lifecycle(model: Model) -> List[Finding]:
             if newer is None or newer.id != rec.id or not is_later(newer.version, rec.version):
                 out.append(_f("LIFE001", "a superseded record must name a later version of itself as its replacement", rec, "/lifecycle/replacement_reference", DOC_LINEAGE))
         if lc["state"] == "current":
-            for anc in ancestors(model, rec).values():
+            for anc in sorted(ancestors(model, rec).values(), key=lambda a: (a.id, a.version)):
                 if anc.data["lifecycle"]["state"] != "current":
                     out.append(_f("LIFE002", "still current, but derived from %s %s which is %s: a correction must invalidate its derivatives" % (anc.id, anc.version, anc.data["lifecycle"]["state"]), rec, "/lifecycle/state", DOC_LINEAGE))
                     break
+                together = _versions_in_conflict(model, anc)
+                if together:
+                    out.append(_f("LIFE002", "still current, but derived from %s %s, a version of a record whose versions %s are in force together: a conflict between versions must be settled before a record that rests on one of them stays current" % (
+                        anc.id, anc.version, " and ".join(together)), rec, "/lifecycle/state", DOC_LINEAGE))
+                    break
     for pkt in model.of("C04"):
         if packet_active(pkt):
-            rec = _non_current_basis(model, pkt)
-            if rec is not None:
-                out.append(_f("LIFE003", "packet is still active but cites %s %s which is %s" % (rec.id, rec.version, rec.data["lifecycle"]["state"]), pkt, "/review_version_history/state", DOC_LINEAGE))
+            basis = _non_current_basis(model, pkt)
+            if basis is not None:
+                rec, together = basis
+                out.append(_f("LIFE003", "packet is still active but cites %s %s which is %s" % (rec.id, rec.version, rec.data["lifecycle"]["state"]) if not together else
+                                         "packet is still active but cites %s %s, a version of a record whose versions %s are in force together" % (rec.id, rec.version, " and ".join(together)), pkt, "/review_version_history/state", DOC_LINEAGE))
             later = _later_versions(model, pkt)
             if later:
                 out.append(_f("LIFE004", "a newer packet version exists, so this version must be invalidated or superseded (newer: %s)" % ", ".join(later), pkt, "/review_version_history/state", DOC_LINEAGE))
@@ -406,14 +456,25 @@ def check_lifecycle(model: Model) -> List[Finding]:
     return out
 
 
-def _non_current_basis(model: Model, pkt: Instance) -> Optional[Instance]:
-    """A C02 record that the packet rests on (`packet_basis_refs`) and that is not current, or None.
+def _non_current_basis(model: Model, pkt: Instance) -> Optional[Tuple[Instance, Tuple[str, ...]]]:
+    """A C02 record that the packet rests on (`packet_basis_refs`) and that is not current, or is a version of a record whose versions are in force together (`_versions_in_conflict`), with the versions that are, or None.
 
-    Where there are several, the first by name: the finding does not depend on the order of the packet's lists, and a packet that has to be given up is given up once.
+    Where there are several, the first by name: the finding does not depend on the order of the packet's lists, and a packet that has to be given up is given up once. A record that is not current is named for its state;
+    a current one is named for the conflict of its record.
     """
     named = {(ref.record_id, ref.version) for ref in packet_basis_refs(pkt)}
-    gone = [rec for rec in (model.get("C02", record_id, version) for record_id, version in named) if rec is not None and rec.data["lifecycle"]["state"] != "current"]
-    return min(gone, key=lambda rec: (rec.id, version_key(rec.version) or (), rec.version)) if gone else None
+    gone: List[Tuple[Instance, Tuple[str, ...]]] = []
+    for record_id, version in named:
+        rec = model.get("C02", record_id, version)
+        if rec is None:
+            continue
+        if rec.data["lifecycle"]["state"] != "current":
+            gone.append((rec, ()))
+        else:
+            together = _versions_in_conflict(model, rec)
+            if together:
+                gone.append((rec, together))
+    return min(gone, key=lambda item: (item[0].id, version_key(item[0].version) or (), item[0].version)) if gone else None
 
 
 def _later_versions(model: Model, pkt: Instance) -> List[str]:
@@ -464,11 +525,43 @@ def _check_prior_versions(model: Model, pkt: Instance) -> List[Finding]:
 
 # --------------------------------------------------------------------------- missingness
 
+def _instant_or_text(value):
+    """A time as an instant when it can be compared exactly, otherwise as it is written: two times that are not instants are the same only when they are written alike."""
+    parsed = parse_time(value)
+    return value if parsed is None else parsed
+
+
+def _gap_as_instants(gap):
+    """A gap entry with the times that say when it was observed, evaluated or completed (`completed_at`, `time`, `freshness.evaluated_at`) read as instants, so that one instant written two ways is one value."""
+    if not isinstance(gap, dict):
+        return gap
+    out = dict(gap)
+    for name in ("completed_at", "time"):
+        if name in out:
+            out[name] = _instant_or_text(out[name])
+    freshness = out.get("freshness")
+    if isinstance(freshness, dict) and "evaluated_at" in freshness:
+        out["freshness"] = dict(freshness, evaluated_at=_instant_or_text(freshness["evaluated_at"]))
+    return out
+
+
+def _same_gap(first, second) -> bool:
+    """Whether two entries of the missingness are the same gap: equal member by member, with the times that they state compared as instants and not as written (10:00:00Z, 11:00:00+01:00 and 10:00:00.000000Z are one instant).
+
+    A packet carries each gap of its selection as a copy, and a copy that states the same instant in another spelling is the same gap. A time that cannot be compared exactly is the same as another only when the two are written alike."""
+    return _gap_as_instants(first) == _gap_as_instants(second)
+
+
 def check_missingness(model: Model) -> List[Finding]:
     out: List[Finding] = []
     for sel in model.of("C03"):
-        for i, m in enumerate(sel.data["conflicts_gaps"]["missingness"]):
+        gaps = sel.data["conflicts_gaps"]["missingness"]
+        for i, m in enumerate(gaps):
             out.extend(_check_gap(model, sel, sel, m, "/conflicts_gaps/missingness/%d" % i))
+        behind = _units_behind_gaps(model, sel)
+        for i, unit in enumerate(sel.data["retrieval"]):
+            if unit["status"] == "completed" and unit["retrieval_unit_id"] not in behind and unit["completed_at"].get("state") == "known":
+                out.extend(_unit_chronology(sel, sel, unit, "/retrieval/%d" % i, empty_result=False)[0])
     for pkt in model.of("C04"):
         ref = pkt.data["decision_context_as_of"]["selection_reference"]
         sel = model.get("C03", ref["id"], ref["version"])
@@ -478,12 +571,20 @@ def check_missingness(model: Model) -> List[Finding]:
         for i, m in enumerate(gaps):
             out.extend(_check_gap(model, pkt, sel, m, "/coverage_omissions_gaps/missingness/%d" % i))
         for i, m in enumerate(sel.data["conflicts_gaps"]["missingness"]):
-            if m not in gaps:
+            if not any(_same_gap(m, g) for g in gaps):
                 out.append(_f("MISS005", "the packet leaves out a gap of its selection (%s, entry %d): every gap must stay visible in the packet" % (m["state"], i), pkt, "/coverage_omissions_gaps/missingness", DOC_LINEAGE))
         for c in sel.data["conflicts_gaps"]["conflicts"]:
             if c not in pkt.data["conflicts_uncertainty"]["conflicts"]:
                 out.append(_f("MISS005", "the packet leaves out conflict %s of its selection" % c["conflict_id"], pkt, "/conflicts_uncertainty/conflicts", DOC_LINEAGE))
     return out
+
+
+def _units_behind_gaps(model: Model, sel: Instance) -> Set[str]:
+    """The ids of the retrieval units of `sel` that a not_retrieved gap rests on, in the selection or in a packet bound to it: such a unit is judged where the gap states it (`_check_completion`), and is not judged a second time as one of the census."""
+    holders = [sel.data["conflicts_gaps"]["missingness"]] + [
+        pkt.data["coverage_omissions_gaps"]["missingness"] for pkt in model.of("C04")
+        if (pkt.data["decision_context_as_of"]["selection_reference"]["id"], pkt.data["decision_context_as_of"]["selection_reference"]["version"]) == (sel.id, sel.version)]
+    return {m["retrieval_reference"]["record_id"] for gaps in holders for m in gaps if m["state"] == "not_retrieved"}
 
 
 def _check_gap(model: Model, inst: Instance, sel: Instance, m: dict, loc: str) -> List[Finding]:
@@ -526,37 +627,52 @@ def _check_gap(model: Model, inst: Instance, sel: Instance, m: dict, loc: str) -
     return out
 
 
-def _check_completion(inst: Instance, sel: Instance, unit: dict, m: dict, loc: str) -> List[Finding]:
-    """A not_retrieved entry states when the retrieval completed. That is the unit's completion time, as an instant, it is not earlier than the time the retrieval was attempted, and it is not later than the selection's as-of time.
+def _unit_chronology(inst: Instance, sel: Instance, unit: dict, loc: str, empty_result: bool) -> Tuple[List[Finding], Optional[str]]:
+    """The order of the times of a retrieval unit that says it completed: attempted_at <= completed_at <= the as-of time of its selection, as instants, with equality valid at both steps.
 
-    A selection is a snapshot as of one time, so an empty result of a retrieval that had not completed by then cannot be part of it, and a retrieval does not complete before it has started: attempted_at <= completed_at <= as-of,
-    with equality valid at both steps. The cutoff is the selection's as-of time for an entry of its packet too: the packet is bound to that selection and states the same time. A completion time or a start
-    time that is not known, or that cannot be compared exactly (see `parse_time`), cannot be shown to be in order.
+    A selection is a snapshot as of one time, so a retrieval that had not completed by then cannot be part of it (and, for a not_retrieved entry, neither can an empty result of it), and a retrieval does not complete
+    before it has been attempted. A completion time or a start time that is not known, or that cannot be compared exactly (see `parse_time`), cannot be shown to be in order. This is the one place that judges the order,
+    for the unit behind a not_retrieved gap (`_check_completion`) and for each other completed unit of the census (`check_missingness`): the findings are at `loc`.
+
+    Returns the findings and the completion time as it is written, when it can be compared exactly (None when it cannot: nothing further about the unit is judged). `empty_result` is True for the unit behind a
+    not_retrieved gap: the as-of time of its selection must then be readable, and one that is not is an input that cannot be judged (ValueError). For any other unit it is a finding at the unit.
     """
+    label = unit["retrieval_unit_id"]
     done = unit["completed_at"].get("value") if unit["completed_at"].get("state") == "known" else None
     finished = parse_time(done)
     if finished is None:
         return [_f("MISS001", "the retrieval unit %s has no completion time that can be compared exactly (%s), so it cannot be shown to have completed by the as-of time of the selection" % (
-            unit["retrieval_unit_id"], "unknown" if done is None else repr(done)), inst, loc, DOC_LINEAGE)]
+            label, "unknown" if done is None else repr(done)), inst, loc, DOC_LINEAGE)], None
     as_of = sel.data["identity_scope"]["as_of"]
     cutoff = parse_time(as_of)
-    if cutoff is None:
-        raise ValueError("%s: selection %s %s has an as-of time (%r) that is not an RFC 3339 time with a zone and at most six fractional digits, so the completion of its retrievals cannot be compared "
-                         "with it exactly. Correct the time" % (sel.file, sel.id, sel.version, as_of))
     out: List[Finding] = []
+    if cutoff is None:
+        if empty_result:
+            raise ValueError("%s: selection %s %s has an as-of time (%r) that is not an RFC 3339 time with a zone and at most six fractional digits, so the completion of its retrievals cannot be compared "
+                             "with it exactly. Correct the time" % (sel.file, sel.id, sel.version, as_of))
+        out.append(_f("MISS001", "the as-of time of selection %s %s (%r) cannot be compared exactly, so it cannot be shown that the retrieval unit %s, completed at %s, had completed by then" % (sel.id, sel.version, as_of, label, done), inst, loc, DOC_LINEAGE))
     attempt = _object_of(unit.get("attempted_at"))
     tried = attempt.get("value") if attempt.get("state") == "known" else None
     started = parse_time(tried)
     if started is None:
         out.append(_f("MISS001", "the retrieval unit %s has no start time that can be compared exactly (%s), so it cannot be shown to have been attempted before it completed" % (
-            unit["retrieval_unit_id"], "unknown" if tried is None else repr(tried)), inst, loc, DOC_LINEAGE))
+            label, "unknown" if tried is None else repr(tried)), inst, loc, DOC_LINEAGE))
     elif started > finished:
         out.append(_f("MISS001", "the retrieval unit %s was attempted at %s, after the time %s at which it is said to have completed: a retrieval does not complete before it has been attempted" % (
-            unit["retrieval_unit_id"], tried, done), inst, loc, DOC_LINEAGE))
-    if finished > cutoff:
-        out.append(_f("MISS001", "the retrieval unit %s completed at %s, after the as-of time %s of selection %s %s: an empty result of a retrieval that had not completed by then is not part of the snapshot" % (
-            unit["retrieval_unit_id"], done, as_of, sel.id, sel.version), inst, loc, DOC_LINEAGE))
-    if not same_instant(done, m["completed_at"]):
+            label, tried, done), inst, loc, DOC_LINEAGE))
+    if cutoff is not None and finished > cutoff:
+        out.append(_f("MISS001", "the retrieval unit %s completed at %s, after the as-of time %s of selection %s %s: %s a retrieval that had not completed by then is not part of the snapshot" % (
+            label, done, as_of, sel.id, sel.version, "an empty result of" if empty_result else "the result of"), inst, loc, DOC_LINEAGE))
+    return out, done
+
+
+def _check_completion(inst: Instance, sel: Instance, unit: dict, m: dict, loc: str) -> List[Finding]:
+    """A not_retrieved entry states when the retrieval completed. That is the unit's completion time, as an instant, and the unit's times are in order (`_unit_chronology`): attempted_at <= completed_at <= as-of.
+
+    The cutoff is the selection's as-of time for an entry of its packet too: the packet is bound to that selection and states the same time.
+    """
+    out, done = _unit_chronology(inst, sel, unit, loc, empty_result=True)
+    if done is not None and not same_instant(done, m["completed_at"]):
         out.append(_f("MISS001", "completed_at does not match the retrieval unit's completion time", inst, loc, DOC_LINEAGE))
     return out
 
@@ -1078,7 +1194,14 @@ def _check_corroboration(model: Model, pkt: Instance) -> List[Finding]:
         return found
 
     def named(shared, *maps: Dict[tuple, List[Instance]]) -> str:
-        return ", ".join(sorted(_origin_label(identity, [w for found in maps for w in found.get(identity, [])]) for identity in shared))
+        def wrappers(identity: tuple) -> List[Instance]:
+            # A wrapper that two of the maps share is one record, named once: the records are told apart by their identity and not by how often they were cited.
+            found: Dict[tuple, Instance] = {}
+            for each in maps:
+                for wrapper in each.get(identity, []):
+                    found.setdefault(wrapper.key, wrapper)
+            return list(found.values())
+        return ", ".join(sorted(_origin_label(identity, wrappers(identity)) for identity in shared))
 
     inferences = d["labeled_inferences"]
     inference_origins = [origin_map(i["supporting_references"]) for i in inferences]
@@ -1608,10 +1731,44 @@ def _holders(roles: dict, role: str) -> Set[str]:
     return set(entry.get("holders", entry.get("principals", [])))
 
 
-def _at_or_before(when, limit) -> bool:
-    """Whether the time `when` is at or before `limit`. A time that cannot be compared exactly (see `parse_time`) is not shown to be."""
-    parsed = parse_time(when)
-    return parsed is not None and parsed <= limit
+@dataclass(frozen=True)
+class ReviewVerdict:
+    """Whether one row of the registry's review log is a review that qualifies for an approval (`qualifying_review`).
+
+    `reason` is empty for a row that qualifies and for a row that is not a candidate (another packet or version, another action, not a Decision Owner), and says why a row that is a candidate does not qualify: a review that comes
+    before the packet's as-of time or after the approval, or a time that cannot be compared exactly.
+    """
+    qualifies: bool
+    reason: str = ""
+
+
+def qualifying_review(packet: Instance, entry: dict, approval: Instance, owners: Set[str]) -> ReviewVerdict:
+    """Whether the row `entry` of the review log is a review of this exact packet that qualifies for `approval`.
+
+    This is the one place that decides it, and every check that reads the chronology of a review asks it. The row must name this exact packet version, record the action reviewed and be by a registered Decision
+    Owner (`owners`); and the review must lie between the packet's as-of time and the issuance of the approval, equality valid at both ends: packet.as_of <= review time <= approval.issuance_time. Each time is
+    compared as an instant, however it is written. A time that cannot be compared exactly (a fraction finer than a microsecond, a time without a zone, a missing time) is not shown to lie between the two, and the
+    review does not qualify. A later invalidation of the packet does not erase the review, and the order of the rows decides nothing.
+    """
+    entry = entry if isinstance(entry, dict) else {}
+    if entry.get("packet") != "%s %s" % (packet.id, packet.version) or entry.get("action") != "reviewed" or entry.get("actor") not in owners:
+        return ReviewVerdict(False)
+    as_of_text = _object_of(packet.data.get("decision_context_as_of")).get("as_of")
+    issued_text = _object_of(approval.data.get("identity_principals")).get("issuance_time")
+    when_text = entry.get("time")
+    as_of, when, issued = parse_time(as_of_text), parse_time(when_text), parse_time(issued_text)
+    if issued is None:
+        return ReviewVerdict(False, "the issuance time of approval %s %s (%r) cannot be compared exactly (at most six meaningful fractional digits are read, and a finer time is never rounded), "
+                                    "so it cannot be shown that a Decision Owner reviewed packet %s %s at or before the approval" % (approval.id, approval.version, issued_text, packet.id, packet.version))
+    if as_of is None:
+        return ReviewVerdict(False, "the as-of time of packet %s %s (%r) cannot be compared exactly, so it cannot be shown that the review at %s came after it" % (packet.id, packet.version, as_of_text, when_text))
+    if when is None:
+        return ReviewVerdict(False, "the time of the review by %s (%r) cannot be compared exactly, so it cannot be shown to lie between the as-of time of the packet and the approval" % (entry.get("actor"), when_text))
+    if when < as_of:
+        return ReviewVerdict(False, "the review by %s at %s came before the as-of time %s of packet %s %s, so it did not review what the packet says" % (entry.get("actor"), when_text, as_of_text, packet.id, packet.version))
+    if when > issued:
+        return ReviewVerdict(False, "the review by %s at %s came after the approval was issued at %s" % (entry.get("actor"), when_text, issued_text))
+    return ReviewVerdict(True)
 
 
 def _owners_who_reviewed(packet: Instance, owners: Set[str], log: list) -> Set[str]:
@@ -1665,7 +1822,9 @@ def check_accountability(model: Model) -> List[Finding]:
     the registry's review log records it), and the issuer of the exact approval. A person who is registered for two roles and performs one of them in a decision is not found. The requestor and approver pair is
     `ROLE002`; the requestor and Decision Owner pair of a packet, and the Decision Owner and approver pair of an approval, are `ROLE009`.
 
-    An exact approval needs an earlier review of its packet by a Decision Owner. A packet marked reviewed names a Decision Owner as the reviewer, and the review log agrees. The assistant proposes and the
+    An exact approval needs a review of its packet by a Decision Owner that qualifies (`qualifying_review`): a row of the registry's review log for that exact packet version, by a registered Decision Owner, made between the
+    packet's as-of time and the issuance of the approval, equality valid at both ends. The check asks the canonical function for every row of the log and reads no time itself. A packet marked reviewed names a Decision Owner
+    as the reviewer, and the review log agrees. The assistant proposes and the
     executor receives authority: a grant names a registered executor as its grantee, never the assistant workload, and an execution receipt is made by the grantee of the grant it cites and by no one else.
     Both grant shapes (an exact approval and a bounded class) follow the same rule; the shape decides what the grant covers, not who may act under it. The executor rules do not read `may_hold_together`.
     """
@@ -1709,14 +1868,11 @@ def check_accountability(model: Model) -> List[Finding]:
         if issuer in _owners_who_reviewed(packet, owners, log) and {"decision_owner", "approver"} not in together:
             out.append(_f("ROLE009", "%s reviewed packet %s %s as Decision Owner and also issues the exact approval of proposal %s %s that rests on it (request context %s %s); the registry does not let one person hold the Decision Owner and approver roles" % (
                 issuer, packet.id, packet.version, proposal.id, proposal.version, cref["id"], cref["version"]), grant, "/identity_principals/issuer", DOC_ROLES))
-        issued = parse_time(who["issuance_time"])
-        if issued is None:
-            out.append(_f("ROLE004", "the issuance time of approval %s %s (%r) cannot be compared exactly (at most six meaningful fractional digits are read, and a finer time is never rounded), "
-                                     "so it cannot be shown that a Decision Owner reviewed packet %s %s at or before the approval" % (grant.id, grant.version, who["issuance_time"], packet.id, packet.version), grant, "/identity_principals/issuance_time", DOC_ROLES))
-            continue
-        reviewed = [e for e in log if e.get("packet") == "%s %s" % (packet.id, packet.version) and e.get("action") == "reviewed" and e.get("actor") in owners and _at_or_before(e.get("time"), issued)]
-        if not reviewed:
-            out.append(_f("ROLE004", "no Decision Owner reviewed packet %s %s at or before the approval (%s): an approval follows the review of the packet it rests on" % (packet.id, packet.version, who["issuance_time"]), grant, "/identity_principals/issuance_time", DOC_ROLES))
+        reviews = [qualifying_review(packet, entry, grant, owners) for entry in log]
+        if not any(review.qualifies for review in reviews):
+            why = "; ".join(review.reason for review in reviews if review.reason)
+            out.append(_f("ROLE004", "no Decision Owner review of packet %s %s between its as-of time and the approval (%s): an approval follows the review of the packet it rests on%s" % (
+                packet.id, packet.version, who["issuance_time"], "; " + why if why else ""), grant, "/identity_principals/issuance_time", DOC_ROLES))
     for packet in model.of("C04"):
         history = packet.data["review_version_history"]
         cref = packet.data["decision_context_as_of"]["context_reference"]

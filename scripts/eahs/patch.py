@@ -6,8 +6,7 @@ import re
 from typing import List
 
 from .findings import DescribedIndexError, DescribedKeyError, DescribedTypeError
-
-_BAD_ESCAPE = re.compile(r"~(?![01])")
+from .model import BAD_ESCAPE
 
 
 def pointer_problem(pointer) -> str:
@@ -22,7 +21,7 @@ def pointer_problem(pointer) -> str:
         return "it must start with '/' and name a place below the root, for example /limits_lifecycle/expiry"
     if "//" in pointer or pointer.endswith("/"):
         return "it has an empty step"
-    if _BAD_ESCAPE.search(pointer):
+    if BAD_ESCAPE.search(pointer):
         return "inside a name, '~' must be written ~0 and '/' must be written ~1"
     return ""
 
