@@ -308,9 +308,13 @@ def quantity_model(row):
 
 def run_freshness(row):
     """The age of a record against its limit, judged where the row says (`via`): the decision of the commit check (the policy of the record, or the rule of a precondition), or the stale labels that the
-    validator finds unjustified (MISS003). The transform `limit` writes the limit another way (24.0 for 24)."""
+    validator finds unjustified (MISS003). The transform `limit` writes the limit another way (24.0 for 24). A row that is `in_memory` states the limit of the rule as a value that the registry would refuse
+    when it is read (a string, a boolean, infinity), and gives it to the commit check in a model built in memory."""
     limit = row.get("transform", {}).get("limit", row["limit"])
-    model = fx.freshness_scenario(limit, row["age_us"], row["via"]).model()
+    if row.get("in_memory"):
+        model = fx.with_rule_limit(fx.freshness_scenario("24", row["age_us"], row["via"]).model(), fx.number(limit))
+    else:
+        model = fx.freshness_scenario(limit, row["age_us"], row["via"]).model()
     if row["via"] == "label":
         return {"codes": sorted({f.code for f in semantics.check_missingness(model) if f.code == "MISS003"})}
     kind, codes = fx.outcome(fx.decide(model))

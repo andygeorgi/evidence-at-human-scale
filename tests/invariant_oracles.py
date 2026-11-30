@@ -488,7 +488,10 @@ def stale(limit, age_us):
 def freshness_verdict(row):
     """What the age and the limit of a row of the freshness flow say, at the place where the row judges them (`via`), from the contract alone: (decision, codes) of the commit check for the policy of a record
     (EVIDENCE_STALE) and for the rule of a precondition (PRECONDITION_FAILED); and, for the stale label of a gap, the codes of the validator (MISS003 when the record is not older than the limit: the label
-    is not justified)."""
+    is not justified). A limit that is not a finite, non-negative real number, or is a whole number that no double can hold at all (an `in_memory` row: a string, a boolean, infinity, NaN, 10**400), cannot be read, and a
+    rule that states one is not satisfied. Any other whole number is read exactly as it is (a `readable` row: 9007199254740993 hours, which no age reaches)."""
+    if row.get("in_memory") and not row.get("readable"):
+        return ("BLOCK", ["PRECONDITION_FAILED"])
     old = stale(row.get("transform", {}).get("limit", row["limit"]), row["age_us"])
     if row["via"] == "label":
         return [] if old else ["MISS003"]

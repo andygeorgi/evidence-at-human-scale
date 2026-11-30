@@ -406,7 +406,8 @@ def is_current_at(record: Instance, at: datetime) -> bool:
     return lifecycle_problem(record, at) is None
 
 
-#: After every time that a record can state: the instant at which a record is judged "as the records now stand".
+#: The instant at which a record is judged "as the records now stand" when none of its versions states a time that can be read. When some do, it is the latest of them (`effective_c02_version`): a time that a UTC date cannot
+#: hold, such as 9999-12-31T23:59:59-23:59, lies after any date that could be named here.
 HORIZON = datetime.max.replace(tzinfo=timezone.utc)
 
 
@@ -431,7 +432,8 @@ def _fact(problem: Optional[Reason], false_code: str) -> Optional[bool]:
 
 
 def effective_c02_version(model: Model, record_id: str, at: Optional[datetime] = None) -> EffectiveVersion:
-    """Which version of the C02 record `record_id` is in force at `at` (HORIZON when it is None: as the records now stand), as exactly one answer.
+    """Which version of the C02 record `record_id` is in force at `at` (None: as the records now stand, which is at the latest time that its versions state and that can be read, `c02_change_times`: nothing changes
+    after it), as exactly one answer.
 
     A version is in force when it had been admitted and ingested by `at` (`availability_problem`) and its lifecycle allowed use then (`lifecycle_problem`): these two are the rules of every other check, and nothing here
     restates them. A fact that rests on a time that cannot be compared exactly is not established, and a version whose standing is not established is neither in force nor ruled out.
@@ -444,7 +446,9 @@ def effective_c02_version(model: Model, record_id: str, at: Optional[datetime] =
     existence that takes part in the ambiguity (a name with no number is a partner of every other name, and two names that share a place are ambiguous together, though neither is alone). Where the versions that
     certainly exist cannot be put in order already, a version that is known not to be in force changes nothing, and it is not named.
     """
-    at = HORIZON if at is None else at
+    if at is None:
+        stated = c02_change_times(model, record_id)
+        at = stated[-1] if stated else HORIZON
     versions = model.versions("C02", record_id)
     names = [v.version for v in versions]
     exists = {v.version: _fact(availability_problem(v, at), "EVIDENCE_NOT_YET_ADMITTED") for v in versions}

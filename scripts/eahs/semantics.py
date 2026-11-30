@@ -375,7 +375,7 @@ def _instant_text(moment) -> str:
         utc = moment.astimezone(timezone.utc)
     except OverflowError:
         return moment.isoformat()
-    text = utc.strftime("%Y-%m-%dT%H:%M:%S")
+    text = "%04d-%02d-%02dT%02d:%02d:%02d" % (utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second)   # not strftime: %Y does not pad a year before 1000 on every platform
     return text + (".%06dZ" % moment.microsecond if moment.microsecond else "Z")
 
 

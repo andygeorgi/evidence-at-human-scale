@@ -251,10 +251,13 @@ def scratch_folder(name):
 
 # ---------------------------------------------------------------------- numbers
 def number(text):
-    """A number as the strict reader reads it from JSON text, or, as `int:<digits>`, a whole number held in memory (what the reader refuses beyond what a double keeps)."""
+    """A number as the strict reader reads it from JSON text, or, as `int:<digits>`, a whole number held in memory (what the reader refuses beyond what a double keeps), or, as `py:inf`, `py:nan` and `py:big` (10**400,
+    a whole number that no double can hold at all), a value that no JSON text writes."""
     from eahs.model import loads_strict
     if isinstance(text, str) and text.startswith("int:"):
         return int(text[4:])
+    if isinstance(text, str) and text.startswith("py:"):
+        return {"inf": float("inf"), "nan": float("nan"), "big": 10 ** 400}[text[3:]]
     return loads_strict(text) if isinstance(text, str) else text
 
 
@@ -444,6 +447,15 @@ MICROSECONDS_IN_AN_HOUR = 3600 * 10 ** 6
 def freshness_policy(scenario, limit, policy_id=EDGE_POLICY):
     """A freshness policy of its own (POL-EDGE unless `policy_id` says another) with this limit in hours (a number, as `number` reads it)."""
     return scenario.registry_edit(lambda raw: raw["policies"].__setitem__(policy_id, {"v1": {"type": "freshness", "max_age_hours": limit, "summary": "A policy of a test."}}))
+
+
+def with_rule_limit(model, value):
+    """The model with the limit of the registry's rule on fresh evidence set to `value` as it is, in memory. The registry refuses some values when it is read (a string, a boolean, infinity), and the commit check,
+    given such a model by a caller, must still judge it."""
+    import dataclasses
+    registry = copy.deepcopy(model.registry)
+    registry.preconditions["PRE-SCREEN-FRESH"]["max_age_hours"] = value
+    return dataclasses.replace(model, registry=registry)
 
 
 def freshness_scenario(limit, age_us, via="policy"):

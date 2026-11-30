@@ -537,6 +537,16 @@ class NoNumberIsConvertedToADoubleToDecideAnything(unittest.TestCase):
         self.assertTrue(states_claim("Total 184.50 EUR", "It is 184.5 EUR in total"))
         self.assertEqual(quantities("18,400.00 and -0.50"), {Fraction(18400), Fraction(-1, 2)})
         self.assertEqual(quantities("9007199254740993"), {Fraction(9007199254740993)})
+        self.assertFalse(states_claim("Rate 0.000000000000000000001 percent", "Rate 0.000000000000000000002 percent"), "figures that differ beyond twenty fractional places are two figures")
+        self.assertFalse(states_claim("Total %s EUR" % ("1" * 40), "Total %s2 EUR" % ("1" * 39)), "and so are two long whole numbers")
+        self.assertEqual(quantities("0.0000000000000000000000001"), {Fraction(1, 10 ** 25)})
+
+    def test_a_double_is_read_through_the_one_function_by_every_consumer(self):
+        for label, consumer in (("the commit check", gateway.exact_quantity), ("the validator's comparison of claim figures", semantics._decimal)):
+            with self.subTest(label):
+                with spying_on("shortest_decimal", gateway) as spy:
+                    consumer(0.1)
+                self.assertEqual(spy.call_count, 1)
 
 
 class ReviewChronology(unittest.TestCase):
@@ -676,6 +686,27 @@ class EffectiveVersion(unittest.TestCase):
                 found = [f for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE008"]
                 self.assertEqual(len(found), 2)
                 self.assertTrue(all(text in f.message for f in found), [f.message for f in found])
+
+    def test_a_year_before_1000_is_written_with_four_digits_on_every_platform(self):
+        """The text of an instant is parsed by `parse_time` again, so it is zero-padded without `strftime`, whose `%Y` does not pad a year before 1000 everywhere."""
+        for text in ("0001-01-01T12:00:00Z", "0999-12-31T23:59:59.000001Z"):
+            with self.subTest(text):
+                self.assertEqual(semantics._instant_text(gateway.parse_time(text)), text)
+                self.assertIsNotNone(gateway.parse_time(semantics._instant_text(gateway.parse_time(text))))
+
+    def test_as_the_records_now_stand_is_after_every_time_they_state_even_one_that_no_utc_date_can_hold(self):
+        """A conflict among versions whose times lie beyond the last UTC date is a conflict as the records now stand, so a current record that rests on one of them is reported (LIFE002) as it is for any other time."""
+        text = "9999-12-31T23:59:59-23:59"
+        scenario = fx.Scenario()
+        for version in ("v1", "v2"):
+            fx.node(scenario, "ANC-X", version, kind="leaf", admitted_text=text, ingested_text=text, effective_text=text)
+        fx.node(scenario, "ANC-CHILD", "v1", parents=[("ANC-X", "v1")], kind="derived", admitted_text=text, ingested_text=text, effective_text=text)
+        model = scenario.model()
+        self.assertEqual(gateway.effective_c02_version(model, "ANC-X", gateway.parse_time(text)).status, "CONFLICT")
+        self.assertEqual(gateway.effective_c02_version(model, "ANC-X").status, "CONFLICT", "the answer as the records now stand is the answer at the latest time they state")
+        found = {(f.code, f.file.replace("\\", "/").rsplit("/", 1)[-1]) for f in semantics.check_lifecycle(model)}
+        self.assertIn(("LIFE002", "c02-ANC-CHILD-v1.json"), found)
+        self.assertEqual({code for code, name in found if name.startswith("c02-ANC-X-")}, {"LIFE008"})
 
 
 if __name__ == "__main__":
