@@ -129,6 +129,14 @@
    {"id": "D34", "case": "two withdrawn versions, v2 and v02, whose admission times cannot be compared exactly: each can be put in order with the current v1 alone, but if both exist they share a place, so the order is ambiguous only together and both are listed", "versions": [{"v": "v1"}, {"v": "v2", "state": "withdrawn", "effective_us": -18000000000, "admitted_text": "2026-11-23T10:59:00.1234567Z"}, {"v": "v02", "state": "withdrawn", "effective_us": -18000000000, "admitted_text": "2026-11-23T10:59:00.1234567Z"}], "cited": "v1", "defect": "MAJ-04",
      "queries": [{"at_us": 0, "status": "UNORDERED", "versions": ["v1", "v02", "v2"], "unreadable": ["v02", "v2"]}],
      "expect": {"validator": ["LIFE006"], "gateway": ["BLOCK", ["EVIDENCE_NOT_CURRENT", "EVIDENCE_TIME_UNKNOWN", "PRECONDITION_FAILED"]]},
+     "v1010": {"validator": ["LIFE006"], "gateway": ["ALLOW", []]}},
+   {"id": "D35", "case": "the versions that certainly exist (v1 and v01) cannot be put in order already, and a withdrawn v001 whose admission time cannot be compared exactly shares their place: whether or not it exists changes nothing, so it is not listed", "versions": [{"v": "v1"}, {"v": "v01", "state": "superseded", "effective_us": -21600000000, "replacement": "v1"}, {"v": "v001", "state": "withdrawn", "effective_us": -18000000000, "admitted_text": "2026-11-23T10:59:00.1234567Z"}], "cited": "v1", "defect": "MAJ-04",
+     "queries": [{"at_us": 0, "status": "UNORDERED", "versions": ["v001", "v01", "v1"], "unreadable": []}],
+     "expect": {"validator": ["LIFE001", "LIFE006"], "gateway": ["BLOCK", ["EVIDENCE_NOT_CURRENT", "PRECONDITION_FAILED"]]},
+     "v1010": {"gateway": ["ALLOW", []]}},
+   {"id": "D36", "case": "a current v1, and two withdrawn versions whose admission times cannot be compared exactly: v01 shares the place of v1 and v2 shares none, so only v01 takes part in an ambiguity of order and only v01 is listed", "versions": [{"v": "v1"}, {"v": "v01", "state": "withdrawn", "effective_us": -18000000000, "admitted_text": "2026-11-23T10:59:00.1234567Z"}, {"v": "v2", "state": "withdrawn", "effective_us": -18000000000, "admitted_text": "2026-11-23T10:59:00.1234567Z"}], "cited": "v1", "defect": "MAJ-04",
+     "queries": [{"at_us": 0, "status": "UNORDERED", "versions": ["v01", "v1", "v2"], "unreadable": ["v01"]}],
+     "expect": {"validator": ["LIFE006"], "gateway": ["BLOCK", ["EVIDENCE_NOT_CURRENT", "EVIDENCE_TIME_UNKNOWN", "PRECONDITION_FAILED"]]},
      "v1010": {"validator": ["LIFE006"], "gateway": ["ALLOW", []]}}
   ]
 }

@@ -61,13 +61,13 @@
       "id": "MAJ-03",
       "kind": "material",
       "invariant": "C. Review chronology is bounded on both sides",
-      "state": "An exact approval whose packet has a review by a registered Decision Owner (logged for that exact packet version) that is at or before the issuance of the approval and before the as-of time of the packet, and no review within packet.as_of <= review <= issuance; or a packet whose as-of time cannot be read.",
+      "state": "An exact approval whose packet has a review by a registered Decision Owner (logged for that exact packet version) that is at or before the issuance of the approval and before the as-of time of the packet, and no review within packet.as_of <= review <= issuance; or a packet whose as-of time cannot be read; or a row of the registry's review log whose actor is not text (a list or an object, for one; the registry refuses such a row when it is read, so only a registry built in memory carries one).",
       "old": "A review before the packet existed in the form it was approved on qualified: the check only looked at the upper bound.",
       "new": "A review qualifies only if packet.as_of <= review_time <= approval.issuance_time, compared as instants, equality valid at both ends; a time that cannot be compared exactly does not qualify.",
       "allowed": [
         "semantic ROLE004 added for such an approval, with the message 'no Decision Owner review of packet P between its as-of time and the approval'",
         "the message text of any ROLE004 finding, which now states the bounded rule and says, for each review of the packet by a Decision Owner that does not qualify, why, in a fixed order (code, file and location unchanged)",
-        "a row of the review log whose actor is not text is not a candidate and raises nothing, where v1.0.10 raised a TypeError for an actor that cannot be hashed (the registry refuses such a row when it is read, so only a registry built in memory can carry one)",
+        "a row of the review log whose actor is not text names nobody, and every check of the log reads it as no review by a Decision Owner (the verdict for an approval, the list of who reviewed a packet, the check of the review that a packet states): the check goes on to the other rows and raises nothing, where v1.0.10 raised a TypeError in the list of who reviewed a packet for an actor that cannot be hashed (a list or an object); an actor that is not text and can be hashed (a number, a tuple, null) was already no review, and the findings are the same (ROLE004 for an approval without a qualifying review, ROLE003 for a review that a packet states and no row records)",
         "for a packet whose as-of time cannot be read, the real command reports ROLE004 in addition to INP002 (INP002 and the status of the stage, INPUT ERROR, are unchanged)"
       ],
       "why": "An approval rests on a review of the packet it approves. A review that came before the packet's snapshot reviewed something else.",

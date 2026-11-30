@@ -81,6 +81,12 @@ class MIN01GapContinuityComparesInstants(unittest.TestCase):
         scenario.edit(PACKET, lambda d: d["coverage_omissions_gaps"]["missingness"].pop())
         self.assertEqual([code for code, _ in codes(scenario.model(), "MISS005")], ["MISS005"])
 
+    def test_entries_that_are_not_objects_are_the_same_gap_only_when_they_are_equal(self):
+        """The comparison reads the times of an entry that is an object, and takes any other entry as it is (a model built in memory can hold one; the schema refuses it in a file)."""
+        for first, second, expected in ((None, None, True), ("a gap", "a gap", True), ("a gap", "another gap", False), (None, {}, False), ({}, None, False), (5, 5.0, True), ([], {}, False)):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(semantics._same_gap(first, second), expected)
+
 
 class MIN02AnOrdinaryCompletedRetrievalKeepsTheOrderOfItsTimes(unittest.TestCase):
     """A selection is a snapshot as of one time. A unit of its census that says it completed must have been attempted no later than it completed, and completed no later than the as-of time."""
@@ -158,6 +164,68 @@ class MIN02AnOrdinaryCompletedRetrievalKeepsTheOrderOfItsTimes(unittest.TestCase
         found = [(f.code, f.location) for f in semantics.check_missingness(scenario.model()) if f.code == "MISS001" and f.file.endswith("c03-SEL-0417-v1.json")]
         self.assertEqual(found, [("MISS001", "/conflicts_gaps/missingness/1")])
 
+    def test_what_is_said_of_a_start_time_that_is_not_stated_or_cannot_be_compared(self):
+        for attempted, said in (({"state": "unknown", "reason": "Not recorded."}, "no start time that can be compared exactly (unknown)"),
+                                ({"state": "known", "value": "2026-11-23T09:45:00.1234567Z"}, "no start time that can be compared exactly ('2026-11-23T09:45:00.1234567Z')")):
+            with self.subTest(said):
+                scenario = fx.Scenario()
+                scenario.edit(SELECTION, lambda d: d["retrieval"][0].__setitem__("attempted_at", attempted))
+                found = [f for f in semantics.check_missingness(scenario.model()) if f.code == "MISS001"]
+                self.assertEqual([f.location for f in found], ["/retrieval/0"])
+                self.assertIn(said, found[0].message)
+
+    def selection_without_a_gap_to_judge_at_the_gap(self, as_of):
+        """The stored selection with the given as-of time and no not_retrieved gap, in the selection and in the packet bound to it: every completed unit of its census is then an ordinary one."""
+        scenario = fx.Scenario()
+
+        def change(d):
+            d["identity_scope"]["as_of"] = as_of
+            d["conflicts_gaps"]["missingness"] = [m for m in d["conflicts_gaps"]["missingness"] if m["state"] != "not_retrieved"]
+        scenario.edit(SELECTION, change)
+        scenario.edit(PACKET, lambda d: d["coverage_omissions_gaps"].__setitem__("missingness", [m for m in d["coverage_omissions_gaps"]["missingness"] if m["state"] != "not_retrieved"]))
+        return scenario.model()
+
+    def test_an_as_of_time_that_cannot_be_compared_is_a_finding_at_each_ordinary_unit_and_does_not_stop_the_check(self):
+        model = self.selection_without_a_gap_to_judge_at_the_gap("2026-11-23T10:00:00.1234567Z")
+        found = [f for f in semantics.check_missingness(model) if f.code == "MISS001" and f.file.endswith("c03-SEL-0417-v1.json")]
+        completed = [unit["retrieval_unit_id"] for unit in model.get(*SELECTION).data["retrieval"] if unit["status"] == "completed"]
+        self.assertEqual(len(found), len(completed))
+        self.assertTrue(all("the as-of time of selection SEL-0417 v1 ('2026-11-23T10:00:00.1234567Z') cannot be compared exactly" in f.message for f in found), [f.message for f in found])
+
+    def test_an_as_of_time_that_cannot_be_compared_is_an_input_that_cannot_be_judged_for_the_unit_behind_a_gap(self):
+        scenario = fx.Scenario()
+        scenario.edit(SELECTION, lambda d: d["identity_scope"].__setitem__("as_of", "2026-11-23T10:00:00.1234567Z"))
+        with self.assertRaises(ValueError) as caught:
+            semantics.check_missingness(scenario.model())
+        self.assertIn("has an as-of time ('2026-11-23T10:00:00.1234567Z') that is not an RFC 3339 time", str(caught.exception))
+
+    def test_what_is_said_of_a_unit_that_completes_after_the_as_of_time(self):
+        model = self.selection_with(0, completed_at="2026-11-23T10:00:00.000001Z")
+        found = [f for f in semantics.check_missingness(model) if f.code == "MISS001"]
+        self.assertEqual(len(found), 1)
+        self.assertIn("after the as-of time 2026-11-23T10:00:00Z of selection SEL-0417 v1: the result of a retrieval that had not completed by then is not part of the snapshot", found[0].message)
+
+    def test_a_not_retrieved_gap_states_the_completion_time_of_its_unit_as_an_instant(self):
+        for completed_at, expected in (("2026-11-23T09:52:00.000001Z", ["completed_at does not match the retrieval unit's completion time"]), ("2026-11-23T10:52:00+01:00", [])):
+            with self.subTest(completed_at):
+                scenario = fx.Scenario()
+                scenario.edit(SELECTION, lambda d: next(m for m in d["conflicts_gaps"]["missingness"] if m["state"] == "not_retrieved").__setitem__("completed_at", completed_at))
+                found = [f.message for f in semantics.check_missingness(scenario.model()) if f.code == "MISS001" and f.file.endswith("c03-SEL-0417-v1.json")]
+                self.assertEqual(found, expected)
+
+    def test_a_unit_behind_a_gap_that_only_the_packet_states_is_judged_at_that_gap_and_not_again_as_one_of_the_census(self):
+        scenario = fx.Scenario()
+
+        def late(d):
+            d["retrieval"][5]["completed_at"] = {"state": "known", "value": "2026-11-23T10:00:00.000001Z"}
+            d["conflicts_gaps"]["missingness"] = [m for m in d["conflicts_gaps"]["missingness"] if m["state"] != "not_retrieved"]
+        scenario.edit(SELECTION, late)
+        scenario.edit(PACKET, lambda d: gap_of(d, "not_retrieved").__setitem__("completed_at", "2026-11-23T10:00:00.000001Z"))
+        model = scenario.model()
+        index = next(i for i, m in enumerate(model.get(*PACKET).data["coverage_omissions_gaps"]["missingness"]) if m["state"] == "not_retrieved")
+        found = [(f.location, f.file.replace("\\", "/").rsplit("/", 1)[-1]) for f in semantics.check_missingness(model) if f.code == "MISS001"]
+        self.assertEqual(found, [("/coverage_omissions_gaps/missingness/%d" % index, "c04-PKT-0417-v1.json")], "one finding, at the gap that the packet states")
+
 
 class MIN03AMalformedPointerEscapeDoesNotResolve(unittest.TestCase):
     DOCUMENT = {"value": {"a~2b": 1, "a~": 2, "a~b": 3, "a/b": 4, "a~1": 5, "plain": 6, "list": [10, 20]}}
@@ -183,6 +251,11 @@ class MIN03AMalformedPointerEscapeDoesNotResolve(unittest.TestCase):
         self.assertEqual(self.tried("/value/plain"), 6)
         self.assertEqual(self.tried("/value/list/1"), 20)
         self.assertEqual(resolve_pointer(self.DOCUMENT, "/"), self.DOCUMENT)
+
+    def test_a_pointer_that_is_not_text_or_does_not_start_with_a_slash_does_not_resolve(self):
+        for pointer in ("value/plain", "value", "plain", 5, None, ["value"]):
+            with self.subTest(repr(pointer)):
+                self.assertEqual(self.tried(pointer), "refused")
 
     def test_the_patch_and_the_resolver_refuse_the_same_pointers(self):
         for pointer in ("/value/a~2b", "/value/a~", "/value/a~b", "/value/~", "/value/a~0b", "/value/a~1b", "/value/a~01", "/value/plain"):
@@ -260,7 +333,7 @@ class MIN05ARegistryTimeFinerThanAMicrosecondIsOneThatCannotBeCompared(unittest.
                 self.assertIsNone(self.problem(text))
 
     def test_a_time_that_is_not_a_time_with_a_zone_is_still_said_to_be_that(self):
-        for text in ("2026-11-23T10:35:00", "2026-11-23 10:35:00Z", "yesterday", "2026-13-23T10:35:00Z", "2026-11-23T10:35:00+24:00"):
+        for text in ("2026-11-23T10:35:00", "2026-11-23 10:35:00Z", "yesterday", "2026-13-23T10:35:00Z", "2026-11-23T10:35:00+24:00", "2026-13-23T10:35:00.1234567Z", "2026-11-23T10:35:00.1234567+24:00", "2026-11-23T10:35:00.1234567"):
             with self.subTest(text):
                 message = self.problem(text)
                 self.assertIn("not an RFC 3339 time with a zone", message)

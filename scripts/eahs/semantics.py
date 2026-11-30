@@ -1747,17 +1747,34 @@ class ReviewVerdict:
     reason: str = ""
 
 
+def _is_owner(person, owners: Set[str]) -> bool:
+    """Whether `person` is a registered Decision Owner (`owners`). An identity is compared exactly, as text. A value that is not text names nobody and is not looked up: a list or an object cannot be hashed."""
+    return isinstance(person, str) and person in owners
+
+
+def _review_by_owner(packet: Instance, entry, owners: Set[str]) -> Optional[str]:
+    """The registered Decision Owner whom the row `entry` of the review log records as having reviewed this exact packet version, or None when the row says anything else: another packet or version, another action, a
+    person who is not a registered Decision Owner (`_is_owner`), or a row that is not an object.
+
+    This is the one definition of such a row. `qualifying_review` (when the review was made), `_owners_who_reviewed` (who reviewed the packet) and the check of the review that a packet states about itself (`ROLE003`)
+    each ask it, and none of them reads the packet, the action or the actor of a row on its own.
+    """
+    if not isinstance(entry, dict) or entry.get("packet") != "%s %s" % (packet.id, packet.version) or entry.get("action") != "reviewed":
+        return None
+    actor = entry.get("actor")
+    return actor if _is_owner(actor, owners) else None
+
+
 def qualifying_review(packet: Instance, entry: dict, approval: Instance, owners: Set[str]) -> ReviewVerdict:
     """Whether the row `entry` of the review log is a review of this exact packet that qualifies for `approval`.
 
     This is the one place that decides it, and every check that reads the chronology of a review asks it. The row must name this exact packet version, record the action reviewed and be by a registered Decision
-    Owner (`owners`); and the review must lie between the packet's as-of time and the issuance of the approval, equality valid at both ends: packet.as_of <= review time <= approval.issuance_time. Each time is
-    compared as an instant, however it is written. A time that cannot be compared exactly (a fraction finer than a microsecond, a time without a zone, a missing time) is not shown to lie between the two, and the
-    review does not qualify. A later invalidation of the packet does not erase the review, and the order of the rows decides nothing.
+    Owner (`owners`; `_review_by_owner`); and the review must lie between the packet's as-of time and the issuance of the approval, equality valid at both ends: packet.as_of <= review time <= approval.issuance_time.
+    Each time is compared as an instant, however it is written. A time that cannot be compared exactly (a fraction finer than a microsecond, a time without a zone, a missing time) is not shown to lie between the two,
+    and the review does not qualify. A later invalidation of the packet does not erase the review, and the order of the rows decides nothing.
     """
-    entry = entry if isinstance(entry, dict) else {}
-    actor = entry.get("actor")
-    if entry.get("packet") != "%s %s" % (packet.id, packet.version) or entry.get("action") != "reviewed" or not isinstance(actor, str) or actor not in owners:
+    actor = _review_by_owner(packet, entry, owners)
+    if actor is None:
         return ReviewVerdict(False)
     as_of_text = _object_of(packet.data.get("decision_context_as_of")).get("as_of")
     issued_text = _object_of(approval.data.get("identity_principals")).get("issuance_time")
@@ -1769,25 +1786,24 @@ def qualifying_review(packet: Instance, entry: dict, approval: Instance, owners:
     if as_of is None:
         return ReviewVerdict(False, "the as-of time of packet %s %s (%r) cannot be compared exactly, so it cannot be shown that the review at %s came after it" % (packet.id, packet.version, as_of_text, when_text))
     if when is None:
-        return ReviewVerdict(False, "the time of the review by %s (%r) cannot be compared exactly, so it cannot be shown to lie between the as-of time of the packet and the approval" % (entry.get("actor"), when_text))
+        return ReviewVerdict(False, "the time of the review by %s (%r) cannot be compared exactly, so it cannot be shown to lie between the as-of time of the packet and the approval" % (actor, when_text))
     if when < as_of:
-        return ReviewVerdict(False, "the review by %s at %s came before the as-of time %s of packet %s %s, so it did not review what the packet says" % (entry.get("actor"), when_text, as_of_text, packet.id, packet.version))
+        return ReviewVerdict(False, "the review by %s at %s came before the as-of time %s of packet %s %s, so it did not review what the packet says" % (actor, when_text, as_of_text, packet.id, packet.version))
     if when > issued:
-        return ReviewVerdict(False, "the review by %s at %s came after the approval was issued at %s" % (entry.get("actor"), when_text, issued_text))
+        return ReviewVerdict(False, "the review by %s at %s came after the approval was issued at %s" % (actor, when_text, issued_text))
     return ReviewVerdict(True)
 
 
 def _owners_who_reviewed(packet: Instance, owners: Set[str], log: list) -> Set[str]:
-    """The registered Decision Owners who reviewed this exact packet version: the one the packet names as its reviewer while it is marked reviewed, and each one the registry's review log records.
+    """The registered Decision Owners who reviewed this exact packet version: the one the packet names as its reviewer while it is marked reviewed, and each one the registry's review log records (`_review_by_owner`).
 
     The log is read as well because a packet that was invalidated since states only its invalidation. A person who reviewed it and is not a registered Decision Owner did not take the role, and `ROLE003` reports that review.
     """
-    named = "%s %s" % (packet.id, packet.version)
-    who = {entry.get("actor") for entry in log if entry.get("packet") == named and entry.get("action") == "reviewed"}
+    who = {person for person in (_review_by_owner(packet, entry, owners) for entry in log) if person is not None}
     history = packet.data["review_version_history"]
-    if history["state"] == "reviewed":
-        who.add(history["actor"].get("value"))
-    return {person for person in who if person in owners}
+    if history["state"] == "reviewed" and _is_owner(history["actor"].get("value"), owners):
+        who.add(history["actor"]["value"])
+    return who
 
 
 def _check_authority_binding(model: Model, roles: dict) -> List[Finding]:
@@ -1890,9 +1906,9 @@ def check_accountability(model: Model) -> List[Finding]:
         if history["state"] != "reviewed":
             continue
         actor, when = history["actor"].get("value"), history["time"].get("value")
-        if actor not in owners:
+        if not _is_owner(actor, owners):
             out.append(_f("ROLE003", "packet %s %s was reviewed by %s, who is not a Decision Owner (%s)" % (packet.id, packet.version, actor, ", ".join(sorted(owners)) or "none"), packet, "/review_version_history/actor", DOC_ROLES))
-        elif not any(e.get("packet") == "%s %s" % (packet.id, packet.version) and e.get("actor") == actor and e.get("action") == "reviewed" and same_instant(e.get("time"), when) for e in log):
+        elif not any(_review_by_owner(packet, e, owners) == actor and same_instant(e.get("time"), when) for e in log):
             out.append(_f("ROLE003", "the review of packet %s %s by %s at %s is not in the registry's review log" % (packet.id, packet.version, actor, when), packet, "/review_version_history", DOC_ROLES))
     return out
 

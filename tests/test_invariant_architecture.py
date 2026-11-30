@@ -135,6 +135,73 @@ class Ancestry(unittest.TestCase):
         found = gateway.resolve_declared_ancestry(model, model.get("C02", fx.MATCH_ID, "v1"))
         self.assertEqual((found.resolved, found.unresolved), ([], []))
 
+    def test_each_declaration_that_does_not_resolve_is_named_as_it_is_declared_and_where(self):
+        """The reason says what is wrong with the declaration (a parent that does not exist, an identity that is not two texts, a list that is missing or is not a list) and where it is written, so that it can be corrected there."""
+        for row, text in (
+                ({"nodes": {"R": {"parents": ["P1"]}}}, "is derived from an input that does not exist: ANC-P1 v1 (declared by M3W-ANC v1 at /lineage/parent_references/0)"),
+                ({"nodes": {"R": {"extra_raw": [{"record_id": 5, "version": "v1"}]}}}, "is derived from an input that cannot be read as a record identity, a record id and a version that are both text (declared by M3W-ANC v1 at /lineage/parent_references/0)"),
+                ({"nodes": {"R": {"damage": "not_a_list"}}}, "the list of parents of M3W-ANC v1 is missing or is not a list (at /lineage/parent_references)"),
+                ({"nodes": {"R": {"damage": "absent"}}}, "the list of parents of M3W-ANC v1 is missing or is not a list (at /lineage)")):
+            with self.subTest(text[:60]):
+                model = mx.ancestry_model(row)
+                reasons = gateway.unresolved_input_problems(model, model.get("C02", fx.MATCH_ID, "v1"))
+                self.assertEqual([r.code for r in reasons], ["EVIDENCE_UNRESOLVED"])
+                self.assertIn(text, reasons[0].message)
+
+    def test_a_missing_parent_is_reported_by_the_reference_check_where_it_is_declared_and_nowhere_else(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", parents=[("ANC-GONE", "v1")])
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+        found = [(f.code, f.file.replace("\\", "/").rsplit("/", 1)[-1], f.location) for f in semantics.check_references(scenario.model()) if f.code == "REF001"]
+        self.assertEqual(found, [("REF001", "c02-ANC-P1-v1.json", "/lineage/parent_references/0")])
+
+    def test_a_current_record_with_two_ancestors_that_are_not_current_is_reported_once_and_names_the_first_by_identity(self):
+        """LIFE002 is one finding for the record, and the ancestor it names does not depend on the order in which the record declares its parents. It holds for ancestors that are withdrawn and for ancestors whose
+        versions are in force together."""
+        for parents in ([("ANC-P1", "v1"), ("ANC-P2", "v1")], [("ANC-P2", "v1"), ("ANC-P1", "v1")]):
+            for how in ("withdrawn", "in conflict"):
+                with self.subTest(parents=[name for name, _ in parents], how=how):
+                    scenario = fx.Scenario()
+                    for name in ("ANC-P1", "ANC-P2"):
+                        if how == "withdrawn":
+                            fx.node(scenario, name, "v1", kind="leaf", state="withdrawn", effective=fx.at(-60 * 10 ** 6))
+                        else:
+                            fx.node(scenario, name, "v1", kind="leaf")
+                            fx.node(scenario, name, "v2", kind="leaf")
+                    fx.node(scenario, "ANC-R", "v1", parents=parents)
+                    found = [f for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE002" and f.file.replace("\\", "/").endswith("c02-ANC-R-v1.json")]
+                    self.assertEqual(len(found), 1)
+                    self.assertIn("derived from ANC-P1 v1" + (" which is withdrawn" if how == "withdrawn" else ", a version of a record whose versions v1 and v2 are in force together"), found[0].message)
+
+    def test_an_input_that_is_cited_itself_is_judged_at_its_own_citation_and_is_not_named_a_second_time(self):
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-P1", "v1", kind="leaf", state="withdrawn", effective=fx.at(-60 * 10 ** 6))
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-P1", "v1")])
+        model = scenario.model()
+        not_current = lambda: [r.message for r in fx.decide(model).reasons if r.code == "EVIDENCE_NOT_CURRENT"]
+        self.assertEqual(len(not_current()), 1, "cited through the record that rests on it: named once, as an input of that record")
+
+        def cite_the_input_too(d):
+            d["action"]["evidence_references"].append(dict(d["action"]["evidence_references"][0], record_id="ANC-P1", version="v1"))
+        scenario.edit(fx.RELEASE, cite_the_input_too)
+        model = scenario.model()
+        self.assertEqual(len(not_current()), 1, "cited itself as well: judged at its own citation, and not named again as an input of the record that rests on it")
+        self.assertTrue(not_current()[0].startswith("ANC-P1 v1"), not_current())
+
+    def test_a_record_that_is_asked_about_alone_is_usable_when_it_was_admitted_and_is_current_and_with_its_model_when_what_it_rests_on_is_too(self):
+        """Without a model there is no ancestry to read, and the record's own admission and lifecycle decide. With the model, the inputs it declares decide as well."""
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-OK", "v1", kind="leaf")
+        fx.node(scenario, "ANC-LATE", "v1", kind="leaf", admitted=fx.at(3600 * 10 ** 6))
+        fx.node(scenario, "ANC-GONE", "v1", kind="leaf", state="withdrawn", effective=fx.at(-60 * 10 ** 6))
+        fx.node(scenario, "ANC-ORPHAN", "v1", parents=[("ANC-MISSING", "v1")])
+        fx.node(scenario, fx.MATCH_ID, "v1", kind="leaf")
+        model = scenario.model()
+        record = lambda record_id: model.get("C02", record_id, "v1")
+        names = ("ANC-OK", "ANC-LATE", "ANC-GONE", "ANC-ORPHAN")
+        self.assertEqual([gateway.usable_at(record(name), fx.ATTEMPT_AT) for name in names], [True, False, False, True])
+        self.assertEqual([gateway.usable_at(record(name), fx.ATTEMPT_AT, model) for name in names], [True, False, False, False])
+
     def test_every_commit_path_reads_ancestry_from_the_canonical_resolver(self):
         model = derived_model()
         record = model.get("C02", fx.MATCH_ID, "v1")
@@ -415,10 +482,12 @@ class Quantities(unittest.TestCase):
         self.assertEqual(gateway.exact_quantity(10 ** 400), Fraction(10 ** 400))
 
     def test_a_rule_compares_numbers_as_they_are_written(self):
+        inf, nan = float("inf"), float("nan")
         for first, second, expected in ((1e23, 10 ** 23, True), (10 ** 23, 1e23, True), (18400, 18400.0, True), (0.1, 0.1, True), (1e23, 10 ** 23 + 1, False), (True, 1, False), (1, True, False), (0, False, False),
-                                        ({"a": [1e23, 0.5]}, {"a": [10 ** 23, 0.5]}, True), ({"a": [1e23]}, {"a": [10 ** 23 + 1]}, False), ([1], [1, 1], False)):
+                                        ({"a": [1e23, 0.5]}, {"a": [10 ** 23, 0.5]}, True), ({"a": [1e23]}, {"a": [10 ** 23 + 1]}, False), ([1], [1, 1], False),
+                                        (inf, inf, True), (inf, -inf, False), (inf, 5, False), (5, inf, False), (inf, 10 ** 400, False), (nan, nan, False), (nan, 5, False), (5, nan, False), (nan, inf, False)):
             with self.subTest(first=first, second=second):
-                self.assertEqual(gateway.same_value(first, second), expected)
+                self.assertEqual(gateway.same_value(first, second), expected, "a number that is not finite is not read as a fraction: it is the same only as itself (and a number that is not a number is not even that)")
 
 
 class AgeAndLimit(unittest.TestCase):
@@ -436,6 +505,10 @@ class AgeAndLimit(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(gateway.hours_limit(model_module.loads_strict(text)), expected)
         self.assertEqual(gateway.hours_limit(-0.0), Fraction(0))
+        for number in (2 ** 53 + 1, 10 ** 30 + 1, 2 ** 63 + 1):
+            with self.subTest(number):
+                self.assertNotEqual(Fraction(float(number)), Fraction(number), "premise: no double holds this number")
+                self.assertEqual(gateway.hours_limit(number), Fraction(number), "a whole number is read as it is, even where no age can reach it")
 
     def test_what_is_not_a_limit_on_an_age_is_refused_by_the_one_reader(self):
         for value in (None, "24", True, False, [], {}, float("nan"), float("inf"), float("-inf"), -1, -0.5, 10 ** 400):
@@ -487,15 +560,23 @@ class AgeAndLimit(unittest.TestCase):
                     self.assertIn("EVIDENCE_STALE" if via == "policy" else "PRECONDITION_FAILED", answer["codes"])
 
     def test_a_limit_that_cannot_be_read_blocks_in_the_rule_as_in_the_policy(self):
+        """In a rule on fresh evidence the precondition is not satisfied; in the freshness policy of a record the record cannot be shown to be fresh, which is not the same as having no limit (that would let it through)."""
         import copy
         import dataclasses
-        for value in (True, "soon", float("inf"), -1, 10 ** 400):
-            with self.subTest(repr(value)[:24]):
-                model = fx.Scenario().model()
-                registry = copy.deepcopy(model.registry)
-                registry.preconditions["PRE-SCREEN-FRESH"]["max_age_hours"] = value
-                kind, codes = fx.outcome(fx.decide(dataclasses.replace(model, registry=registry)))
-                self.assertEqual((kind, codes), ("BLOCK", ["PRECONDITION_FAILED"]), "a rule that cannot be read is not satisfied")
+        expected = {"rule": ["PRECONDITION_FAILED"], "policy": ["EVIDENCE_STALE"]}
+        for place in ("rule", "policy"):
+            for value in (True, "soon", "24", None, float("inf"), float("nan"), -1, 10 ** 400):
+                with self.subTest(place=place, limit=repr(value)[:24]):
+                    model = fx.Scenario().model()
+                    registry = copy.deepcopy(model.registry)
+                    if place == "rule":
+                        registry.preconditions["PRE-SCREEN-FRESH"]["max_age_hours"] = value
+                    else:
+                        registry.policies["POL-FRESH-SCREEN"]["v1"]["max_age_hours"] = value
+                    decision = fx.decide(dataclasses.replace(model, registry=registry))
+                    self.assertEqual(fx.outcome(decision), ("BLOCK", expected[place]))
+                    if place == "policy":
+                        self.assertTrue(any("cannot be shown to be fresh" in reason.message for reason in decision.reasons if reason.code == "EVIDENCE_STALE"))
 
 
 class NoNumberIsConvertedToADoubleToDecideAnything(unittest.TestCase):
@@ -576,12 +657,100 @@ class ReviewChronology(unittest.TestCase):
         self.assertNotIn("_at_or_before", functions, "the old chronology helper is gone: the canonical function decides")
         self.assertFalse({"parse_time", "_at_or_before"} & set(calls_in(functions["check_accountability"])), "the accountability check reads no review time itself")
 
+    #: Values that cannot name a person. A list and an object cannot even be hashed. The registry refuses each of them in a file, so only a model built in memory carries one.
+    NAMES_NOBODY = (["person:ap-controller-01"], {"person": "person:ap-controller-01"}, ("person:ap-controller-01",), 5, 1.5, True, None)
+
     def test_a_row_whose_actor_is_not_text_is_not_a_candidate_and_raises_nothing(self):
         model, entries = mx.review_model(self.row("C03"))
         packet, approval = model.get(*mx.PACKET), model.get(*mx.APPROVAL)
-        for actor in (["person:ap-controller-01"], {"a": 1}, 5, None):
+        for actor in self.NAMES_NOBODY:
             with self.subTest(repr(actor)):
                 self.assertEqual(semantics.qualifying_review(packet, dict(entries[0], actor=actor), approval, {mx.ACTORS["owner"]}), semantics.ReviewVerdict(False))
+        for entry in (None, "a row", ["reviewed"], 5):
+            with self.subTest(repr(entry)):
+                self.assertEqual(semantics.qualifying_review(packet, entry, approval, {mx.ACTORS["owner"]}), semantics.ReviewVerdict(False))
+
+    def checked_with(self, actor, times, position, **row):
+        """The model of a log of the Decision Owner's reviews of the packet at `times` (microseconds from its as-of time) in which the one at `position` is made by `actor`, and the role findings about the approval
+        and the packet that the whole accountability check gives for it. `row` adds keys of a matrix row (`history`, `transform`)."""
+        model, _ = mx.review_model(dict(row, log=[{"at_us": us} for us in times], approval_us=3600 * 10 ** 6))
+        [entry for entry in model.registry.accountability["review_log"] if entry["packet"] == "PKT-0417 v2"][position]["actor"] = actor
+        approval, packet = model.get(*mx.APPROVAL), model.get(*mx.PACKET)
+        return model, sorted({f.code for f in semantics.check_accountability(model) if f.file in (approval.file, packet.file) and f.code in mx.ROLE_CODES})
+
+    def test_a_row_whose_actor_is_not_text_is_not_a_review_by_anyone_in_any_check_of_the_log(self):
+        """The whole accountability check goes on to the other rows of the log, as all three readers of a row (the verdict for an approval, the list of who reviewed a packet and the check of the review that a packet
+        states about itself) ask the one function that says whom a row names: none of them raises for an actor that cannot be hashed, and the order of the rows decides nothing."""
+        owner, early, later = {mx.ACTORS["owner"]}, 1800 * 10 ** 6, 2400 * 10 ** 6
+        for actor in self.NAMES_NOBODY:
+            for variant in ({}, {"transform": {"reverse_log": True}}):
+                with self.subTest(actor=repr(actor), variant=sorted(variant)):
+                    model, codes = self.checked_with(actor, [early], 0, **variant)
+                    self.assertEqual(codes, ["ROLE004"], "the only row is by nobody, so the approval has no review")
+                    self.assertEqual(semantics._owners_who_reviewed(model.get(*mx.PACKET), owner, model.registry.accountability["review_log"]), set())
+                    for position in (0, 1):
+                        model, codes = self.checked_with(actor, [early, later], position, **variant)
+                        self.assertEqual(codes, [], "the other row is the Decision Owner's, and it qualifies")
+                        self.assertEqual(semantics._owners_who_reviewed(model.get(*mx.PACKET), owner, model.registry.accountability["review_log"]), owner)
+                    model, codes = self.checked_with(actor, [early], 0, history="reviewed", **variant)
+                    self.assertEqual(codes, ["ROLE003", "ROLE004"], "the packet states a review that no row of the log records, and the approval has none")
+                    model, codes = self.checked_with(actor, [early, early], 0, history="reviewed", **variant)
+                    self.assertEqual(codes, [], "the check of the stated review goes past the row of nobody to the row that records it")
+
+    def what_the_packet_states(self, state, requestor_is_a_decision_owner):
+        """The role findings about the packet (ROLE003, ROLE009) when it states that the requestor of its context did what `state` says (it was `reviewed` by them, or `invalidated` by them), the log records no review
+        of the packet, and the registry lets no one hold the requestor and Decision Owner roles together. The requestor is, or is not, registered as a Decision Owner."""
+        model, _ = mx.review_model(self.row("C03"))
+        accountability = model.registry.accountability
+        accountability["review_log"] = [entry for entry in accountability["review_log"] if entry["packet"] != "PKT-0417 v2"]
+        accountability["may_hold_together"] = []
+        if requestor_is_a_decision_owner:
+            accountability["roles"]["decision_owner"]["holders"] = list(accountability["roles"]["decision_owner"]["holders"]) + [mx.ACTORS["requestor"]]
+        packet = model.get(*mx.PACKET)
+        history = packet.data["review_version_history"]
+        history["state"] = state
+        history["actor"] = {"state": "known", "value": mx.ACTORS["requestor"]}
+        history["time"] = {"state": "known", "value": fx.iso(fx.at(1800 * 10 ** 6, mx.AS_OF))}
+        return [f for f in semantics.check_accountability(model) if f.file == packet.file and f.code in ("ROLE003", "ROLE009")]
+
+    def test_a_packet_names_a_reviewer_only_while_it_is_marked_reviewed_and_only_one_who_is_a_registered_decision_owner(self):
+        """The packet states who reviewed it: that person counts as having reviewed it (ROLE009 for the requestor) even where the log has no row for the review, which is reported on its own (ROLE003). A person who is not a
+        registered Decision Owner did not take the role, so the packet does not name a Decision Owner and ROLE003 says so; and a packet that was invalidated, whoever did it, states no review."""
+        found = self.what_the_packet_states("reviewed", True)
+        self.assertEqual(sorted(f.code for f in found), ["ROLE003", "ROLE009"])
+        self.assertIn("is not in the registry's review log", next(f.message for f in found if f.code == "ROLE003"))
+        found = self.what_the_packet_states("reviewed", False)
+        self.assertEqual([f.code for f in found], ["ROLE003"], "a person who is not a registered Decision Owner is not one who reviewed it as Decision Owner")
+        self.assertIn("who is not a Decision Owner", found[0].message)
+        self.assertEqual(self.what_the_packet_states("invalidated", True), [], "an invalidation is not a review, even by a Decision Owner")
+
+    def test_one_function_reads_the_packet_the_action_and_the_actor_of_a_row_of_the_log(self):
+        functions = source_functions(SCRIPTS / "semantics.py")
+        for name in ("qualifying_review", "_owners_who_reviewed", "check_accountability"):
+            with self.subTest(name):
+                self.assertIn("_review_by_owner", calls_in(functions[name]))
+                reads = [call.args[0].value for call in ast.walk(functions[name]) if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "get" and call.args
+                         and isinstance(call.args[0], ast.Constant) and call.args[0].value in ("packet", "action", "actor")]
+                self.assertEqual(reads, [], "the function reads %s of a row of the log itself" % reads)
+
+    def test_a_stub_that_says_no_row_names_a_decision_owner_is_the_whole_verdict_of_the_three_readers(self):
+        owner = {mx.ACTORS["owner"]}
+        reviewed, _ = mx.review_model(dict(self.row("C03"), history="reviewed"))
+        invalidated, _ = mx.review_model(self.row("C03"))
+
+        def codes(model):
+            approval, packet = model.get(*mx.APPROVAL), model.get(*mx.PACKET)
+            return {f.code for f in semantics.check_accountability(model) if f.file in (approval.file, packet.file)}
+
+        def who(model):
+            return semantics._owners_who_reviewed(model.get(*mx.PACKET), owner, model.registry.accountability["review_log"])
+        self.assertFalse({"ROLE003", "ROLE004"} & codes(reviewed), "premise: the row qualifies and the packet states the review the row records")
+        self.assertEqual(who(invalidated), owner)
+        with replacing("_review_by_owner", semantics, lambda packet, entry, owners: None):
+            self.assertTrue({"ROLE003", "ROLE004"} <= codes(reviewed), "the verdict for the approval and the check of the stated review follow the stub")
+            self.assertEqual(who(invalidated), set(), "and so does the list of who reviewed the packet")
+        with replacing("_review_by_owner", semantics, lambda packet, entry, owners: "person:someone-else"):
+            self.assertEqual(who(invalidated), {"person:someone-else"}, "the list is what the one function says of each row, and nothing the row says itself")
 
     def test_the_finding_says_the_same_whatever_the_order_of_the_rows(self):
         """Several rows that do not qualify each say why in the finding, and the order in which the registry lists them decides nothing, in the words as in the verdict."""
@@ -594,6 +763,66 @@ class ReviewChronology(unittest.TestCase):
         self.assertEqual(texts[0], texts[1])
         self.assertIn("came before the as-of time", texts[0][0])
         self.assertIn("came after the approval was issued", texts[0][0])
+
+
+class ThePacketRestsOnCurrentRecords(unittest.TestCase):
+    """An active packet rests only on current C02 records (LIFE003): on none that is not current, and on no version of a record whose versions are in force together. Where several do not qualify, the finding names
+    the first by identity, and once."""
+
+    PACKET = ("C04", "PKT-0417", "v2")
+
+    def life003(self, model):
+        return [f.message for f in semantics.check_lifecycle(model) if f.code == "LIFE003" and f.file.replace("\\", "/").endswith("c04-PKT-0417-v2.json")]
+
+    def withdrawn(self, scenario, *records):
+        for record in records:
+            scenario.edit(record, lambda d: d.__setitem__("lifecycle", {"state": "withdrawn", "effective_time": fx.iso(fx.at(-60 * 10 ** 6)), "reason": "Set by a test."}))
+
+    def test_the_stored_packet_rests_on_current_records_only(self):
+        self.assertEqual(self.life003(fx.Scenario().model()), [])
+
+    def test_records_that_are_not_current_are_found_once_and_the_first_by_identity_is_named(self):
+        scenario = fx.Scenario()
+        self.withdrawn(scenario, ("C02", "SCR-S1042", "v2"), ("C02", "DUP-0417", "v1"), ("C02", "PO-77231", "v1"))
+        found = self.life003(scenario.model())
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0], "packet is still active but cites DUP-0417 v1 which is withdrawn")
+
+    def test_a_version_of_a_record_whose_versions_are_in_force_together_is_found_and_the_conflict_is_named(self):
+        scenario = fx.Scenario()
+        scenario.edit(("C02", "M3W-0417", "v1"), lambda d: d.__setitem__("lifecycle", {"state": "current", "effective_time": d["producer_admission"]["admission_time"], "reason": "Reopened by a test."}))
+        found = self.life003(scenario.model())
+        self.assertEqual(found, ["packet is still active but cites M3W-0417 v2, a version of a record whose versions v1 and v2 are in force together"])
+
+    def test_the_first_by_identity_puts_the_versions_of_one_record_in_the_order_of_their_numbers(self):
+        """v2 comes before v10, as it does everywhere: the first of two records that are not current is the earlier version of the one record, and not the one whose name sorts first as text."""
+        scenario = fx.Scenario()
+        for version in ("v2", "v10"):
+            fx.node(scenario, "ANC-Z", version, kind="leaf", state="withdrawn", effective=fx.at(-60 * 10 ** 6))
+        model = scenario.model()
+        cited = [semantics.Ref("evidence", "/x/%d" % i, "ANC-Z", version) for i, version in enumerate(("v10", "v2"))]
+        with mock.patch.object(semantics, "packet_basis_refs", lambda packet: cited):
+            rec, together = semantics._non_current_basis(model, model.get(*self.PACKET))
+        self.assertEqual((rec.id, rec.version, together), ("ANC-Z", "v2", ()))
+
+    def test_a_record_that_does_not_exist_is_not_a_finding_of_this_check(self):
+        scenario = fx.Scenario()
+
+        def cites_a_record_that_is_not_there(data):
+            def walk(node):
+                if isinstance(node, dict):
+                    if node.get("record_id") == "DUP-0417":
+                        node["record_id"] = "DUP-GONE"
+                    for value in node.values():
+                        walk(value)
+                elif isinstance(node, list):
+                    for item in node:
+                        walk(item)
+            walk(data)
+        scenario.edit(self.PACKET, cites_a_record_that_is_not_there)
+        model = scenario.model()
+        self.assertEqual(self.life003(model), [], "a packet that cites a record that is not there is reported by the reference check, not by this one")
+        self.assertIn("DUP-GONE", {ref.record_id for ref in semantics.packet_basis_refs(model.get(*self.PACKET))})
 
 
 class EffectiveVersion(unittest.TestCase):
@@ -620,6 +849,21 @@ class EffectiveVersion(unittest.TestCase):
         with spying_on("effective_c02_version", gateway) as spy:
             gateway.usable_at(record, fx.ATTEMPT_AT, model)
         self.assertTrue(spy.called)
+
+    def test_the_reason_for_a_version_whose_time_cannot_be_read_names_it_or_each_of_them(self):
+        rows = {row["id"]: row for row in mx.rows("effective_version")}
+        for row_id, text in (("D28", "version v2 of ANC-P1"), ("D29", "each of the versions v2, v3 of ANC-P1")):
+            with self.subTest(row_id):
+                reasons = [r.message for r in fx.decide(mx.version_model(rows[row_id])).reasons if r.code == "EVIDENCE_TIME_UNKNOWN"]
+                self.assertEqual(len(reasons), 1)
+                self.assertIn("a time of %s (its admission, its ingestion or its lifecycle) is missing or cannot be compared exactly" % text, reasons[0])
+
+    def test_the_names_that_take_part_in_an_ambiguity_of_order(self):
+        """Names that share a place are ambiguous with one another and with nothing else, a name with no number is a partner of every name, and one name, or none, needs no order."""
+        for names, expected in (([], []), (["v1"], []), (["latest"], []), (["v1", "v1"], []), (["v1", "v2"], []), (["v1", "v01"], ["v01", "v1"]), (["v1", "v01", "v2"], ["v01", "v1"]), (["v2", "v02", "v1"], ["v02", "v2"]),
+                                (["latest", "v1"], ["latest", "v1"]), (["latest", "v1", "v2"], ["latest", "v1", "v2"])):
+            with self.subTest(names=names):
+                self.assertEqual(model_module.ambiguous_versions(names), expected)
 
     def test_a_stub_that_says_one_version_stands_removes_the_conflict_in_both_components(self):
         """The conflict is found by the canonical function and by nothing that consumers kept for themselves."""
@@ -678,7 +922,7 @@ class EffectiveVersion(unittest.TestCase):
     def test_a_conflict_at_an_instant_that_no_utc_date_can_hold_is_reported_with_the_instant_as_written(self):
         """The schema accepts these times, and a UTC calendar cannot hold them (an offset moves the last day of year 9999 past its end, and the first day of year 1 before its start): the finding is made and names the
         instant as it was written, and nothing raises."""
-        for text in ("9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59"):
+        for text in ("9999-12-31T23:59:59-23:59", "9999-12-31T23:59:59.999999-23:59", "0001-01-01T00:00:00+23:59"):
             with self.subTest(text):
                 scenario = fx.Scenario()
                 for version in ("v1", "v2"):
@@ -695,18 +939,20 @@ class EffectiveVersion(unittest.TestCase):
                 self.assertIsNotNone(gateway.parse_time(semantics._instant_text(gateway.parse_time(text))))
 
     def test_as_the_records_now_stand_is_after_every_time_they_state_even_one_that_no_utc_date_can_hold(self):
-        """A conflict among versions whose times lie beyond the last UTC date is a conflict as the records now stand, so a current record that rests on one of them is reported (LIFE002) as it is for any other time."""
-        text = "9999-12-31T23:59:59-23:59"
-        scenario = fx.Scenario()
-        for version in ("v1", "v2"):
-            fx.node(scenario, "ANC-X", version, kind="leaf", admitted_text=text, ingested_text=text, effective_text=text)
-        fx.node(scenario, "ANC-CHILD", "v1", parents=[("ANC-X", "v1")], kind="derived", admitted_text=text, ingested_text=text, effective_text=text)
-        model = scenario.model()
-        self.assertEqual(gateway.effective_c02_version(model, "ANC-X", gateway.parse_time(text)).status, "CONFLICT")
-        self.assertEqual(gateway.effective_c02_version(model, "ANC-X").status, "CONFLICT", "the answer as the records now stand is the answer at the latest time they state")
-        found = {(f.code, f.file.replace("\\", "/").rsplit("/", 1)[-1]) for f in semantics.check_lifecycle(model)}
-        self.assertIn(("LIFE002", "c02-ANC-CHILD-v1.json"), found)
-        self.assertEqual({code for code, name in found if name.startswith("c02-ANC-X-")}, {"LIFE008"})
+        """A conflict among versions whose times lie beyond the last UTC date is a conflict as the records now stand, so a current record that rests on one of them is reported (LIFE002) as it is for any other time. The
+        latest time that a record can state is the last microsecond of year 9999 (written with the offset that moves it past its end): nothing is added to the latest time, which has no successor."""
+        for text in ("9999-12-31T23:59:59-23:59", "9999-12-31T23:59:59.999999-23:59"):
+            with self.subTest(text):
+                scenario = fx.Scenario()
+                for version in ("v1", "v2"):
+                    fx.node(scenario, "ANC-X", version, kind="leaf", admitted_text=text, ingested_text=text, effective_text=text)
+                fx.node(scenario, "ANC-CHILD", "v1", parents=[("ANC-X", "v1")], kind="derived", admitted_text=text, ingested_text=text, effective_text=text)
+                model = scenario.model()
+                self.assertEqual(gateway.effective_c02_version(model, "ANC-X", gateway.parse_time(text)).status, "CONFLICT")
+                self.assertEqual(gateway.effective_c02_version(model, "ANC-X").status, "CONFLICT", "the answer as the records now stand is the answer at the latest time they state")
+                found = {(f.code, f.file.replace("\\", "/").rsplit("/", 1)[-1]) for f in semantics.check_lifecycle(model)}
+                self.assertIn(("LIFE002", "c02-ANC-CHILD-v1.json"), found)
+                self.assertEqual({code for code, name in found if name.startswith("c02-ANC-X-")}, {"LIFE008"})
 
 
 if __name__ == "__main__":
