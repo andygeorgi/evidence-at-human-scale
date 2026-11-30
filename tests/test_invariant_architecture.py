@@ -383,6 +383,29 @@ class Quantities(unittest.TestCase):
                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "Fraction":
                         self.assertNotIn("repr", ast.dump(call), "%s in %s builds a Fraction from repr(...) itself" % (name, path.name))
 
+    def test_a_double_is_read_by_its_shortest_text_in_one_place(self):
+        """Nothing but `gateway.shortest_decimal` reads a double as the decimal text that wrote it. The strict reader (model.py) compares a number with the text that prints back from its double: that is its own rule for what
+        it accepts, and it makes no number for a decision."""
+        for path in sorted(SCRIPTS.glob("*.py")):
+            if path.name == "model.py":
+                continue
+            for name, node in source_functions(path).items():
+                if name == "shortest_decimal":
+                    continue
+                for call in ast.walk(node):
+                    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "Decimal" and call.args and isinstance(call.args[0], ast.Call)
+                            and isinstance(call.args[0].func, ast.Name) and call.args[0].func.id == "repr"):
+                        self.fail("%s in %s reads a double with Decimal(repr(...)) itself: ask gateway.shortest_decimal" % (name, path.name))
+
+    def test_the_two_readings_of_a_number_that_the_checks_make_are_one(self):
+        """The validator compares the figures of a claim with the content it rests on as decimals (`semantics._decimal`), and the commit check compares quantities as fractions (`exact_quantity`): a double is read
+        by the same text in both."""
+        for value in (0.1, 0.2, 1e-17, 2.7777777777777777e-10, 2251799813685248.5, 18400.0, 1e22):
+            with self.subTest(value):
+                self.assertEqual(Fraction(semantics._decimal(value)), gateway.exact_quantity(value))
+                self.assertEqual(gateway.shortest_decimal(value), Decimal(repr(value)))
+        self.assertEqual(gateway.exact_quantity(Decimal("18400.00")), Fraction(18400))
+
     def test_the_quantity_function_is_exact_for_what_the_strict_reader_accepts(self):
         for text, expected in (("0.1", Fraction(1, 10)), ("19", Fraction(19)), ("1e-17", Fraction(1, 10 ** 17)), ("1.3", Fraction(13, 10)), ("1e22", Fraction(10 ** 22)), ("2251799813685248.5", Fraction(4503599627370497, 2))):
             with self.subTest(text):

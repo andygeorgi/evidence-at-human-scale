@@ -25,7 +25,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from .disclosure import Decision, Viewer, binding_problems, differences, gap_entry, may_know, retrieval_entry
 from .findings import Finding, doc_for_contract
 from .gateway import (GATE_CODES, TERMINAL_OUTCOMES, age_hours, attempt_of, availability_problem, c02_change_times, effective_c02_version, evaluate_commit, freshness_max_age, in_order, input_availability_problems,
-                      is_current_at, ledger_from_receipts, parse_time, receipt_chains, regressive_receipt_versions, resolve_declared_ancestry, same_instant, same_value)
+                      is_current_at, ledger_from_receipts, parse_time, receipt_chains, regressive_receipt_versions, resolve_declared_ancestry, same_instant, same_value, shortest_decimal)
 from .model import IDENTITY, Instance, Model, Ref, claims_of, duplicate_claim_ids, is_later, iter_refs, payload_object_of, resolve_pointer, version_key, version_problems
 
 DOC_EVIDENCE = "architecture/evidence-semantics.md"
@@ -875,14 +875,14 @@ _TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_]*|\d+|[^\sA-Za-z0-9_]")
 def _decimal(value) -> Optional[Decimal]:
     """A number exactly as written: 40.000000000000001 is not 40.0. Decimal compares by value, so 40.0 and 40 are the same number.
 
-    A float of the payload is read by its shortest text (0.1 is 0.1, not 0.1000000000000000055...), as JSON wrote it. The reader
+    A float of the payload is read by its shortest text (`gateway.shortest_decimal`: 0.1 is 0.1, not 0.1000000000000000055...), as JSON wrote it. The reader
     refuses a number that a double cannot hold digit for digit (loads_strict), so no loaded float has been rounded on the way in.
     """
     try:
         if isinstance(value, str):
             number = Decimal(value.replace(",", ""))
         elif isinstance(value, float):
-            number = Decimal(repr(value)) if math.isfinite(value) else None
+            number = shortest_decimal(value) if math.isfinite(value) else None
         else:
             number = Decimal(value)
     except (InvalidOperation, ValueError, TypeError):

@@ -152,8 +152,17 @@ def action_quantity(proposal: dict, units: str) -> Optional[float]:
     return 1.0
 
 
+def shortest_decimal(value: float) -> Decimal:
+    """A double read as the decimal text that wrote it (`repr`, its shortest text): 0.1 is one tenth, and not the 0.1000000000000000055... that the double holds.
+
+    This is the one place that reads a double so, for a decision (`exact_quantity`) as for the validator's comparison of the figures of a claim with the content it rests on. The strict reader holds every number it accepts
+    to this reading (it refuses a number that a double cannot print back as written), so no number of a record has been rounded on the way in.
+    """
+    return Decimal(repr(value))
+
+
 def exact_quantity(value) -> Fraction:
-    """A number as it was written, exactly: an integer, a `Fraction` or a `Decimal` as it is, any other number by its shortest decimal text, so that 0.1 and 0.2 add up to 0.3 and a number beyond the 53 bits of a double is not rounded.
+    """A number as it was written, exactly: an integer, a `Fraction` or a `Decimal` as it is, any other number by its shortest decimal text (`shortest_decimal`), so that 0.1 and 0.2 add up to 0.3 and a number beyond the 53 bits of a double is not rounded.
 
     This is the one place where a number that a decision depends on is read: the amount of a proposal, a limit, the quantity of a structured effect, a ledger quantity, the number of a rule, a limit on an age and the
     figures that a response shares with a claim are all compared, added and shown through it, and nothing converts one of them to a double before the last decision. A double comes into a decision only as the text that
@@ -163,7 +172,7 @@ def exact_quantity(value) -> Fraction:
         return value
     if isinstance(value, Decimal):
         return Fraction(value)
-    return Fraction(value) if isinstance(value, int) else Fraction(Decimal(repr(value)))
+    return Fraction(value) if isinstance(value, int) else Fraction(shortest_decimal(value))
 
 
 def ledger_number(value: Fraction):
