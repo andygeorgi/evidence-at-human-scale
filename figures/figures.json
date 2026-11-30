@@ -150,7 +150,7 @@
   ],
   "banner": {
     "title": "Evidence at Human Scale",
-    "alt": "Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.",
+    "alt": "Three panels in sequence. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.",
     "source": "figures/src/svg_figures.py",
     "images": {"light": "figures/banner-light.svg", "dark": "figures/banner-dark.svg"},
     "wide": {"light": "figures/banner-wide-light.svg", "dark": "figures/banner-wide-dark.svg"}

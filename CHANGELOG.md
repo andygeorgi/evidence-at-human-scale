@@ -2,6 +2,22 @@
 
 Releases are labeled `vMAJOR.MINOR.PATCH` and tagged in Git. Each entry lists what the release contains.
 
+## 1.0.10, 30 November 2026
+
+A reader-page revision. The banner returns to the top of the README, under the opening paragraph, and its four drawings no longer repeat the title and the subtitle. The architecture, the contracts, the schema, the validators, the gateway, the examples, the other figures and the evaluation statuses are unchanged.
+
+### What changed
+
+- **The banner follows the opening.** It sits under the title, the subtitle and the opening paragraph, and the ten-minute path starts directly after it. In 1.0.8 and 1.0.9 it came after the path and the Quickstart, under "Go deeper", where it read as a second beginning and the navigation started only below it. "Go deeper" now opens with a short transition that says the path is complete.
+- **The drawings do not repeat the title and the subtitle.** The README gives both directly above the banner, so the four drawings (narrow and wide, light and dark) now begin with their first panel. The alt text and the description of each drawing no longer open with the subtitle, which the picture does not show any more.
+- **The space above and below the banner is equal.** Each drawing keeps 20 units of extra space above its first panel. Measured in GitHub's rendering of the README, ink to ink, the space above the banner and the space below it differ by at most 1 px in the five cases measured: desktop in light and dark (45.5 px each in light), tablet in light, and phone in light and dark.
+- **The panels are unchanged.** The panels, the arrows and the colors are as in 1.0.9.
+- **Tests.** The reader-experience tests check the order of the opening, one title and no picture after the path, the transition, that each drawing begins with its first panel and says neither line, that the alt text does not repeat the subtitle, and the space above the first panel.
+
+### Known limitations
+
+The standing claims and limits are on the [claims and limits](docs/claims-and-limits.md) page.
+
 ## 1.0.9, 27 November 2026
 
 A corrective release for two gaps in the validator's lifecycle and role checks, and one in how it reads a time. The schema, the data of the examples, the figures, the reference commit check and the evaluation statuses are unchanged, and the contract pages now state the rules these checks enforce. A set of records that passed before still passes, unless it falls into one of the gaps below.

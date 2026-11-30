@@ -538,6 +538,10 @@ def f11(c):
 BANNER_EVIDENCE = [("Goods receipt", "source record", "src"), ("Three-way match", "deterministic finding", "sel"), ("AI explanation", "model inference", "warn")]
 BANNER_PACKET = [("Claims", "cite evidence", "pkt"), ("Inferences", "remain labeled", "warn"), ("Conflicts and gaps", "stay visible", "stop"), ("Proposals", "are not actions", "own")]
 BANNER_DECISION = "Current evidence is rechecked before action"
+# Space above the first panel, on top of the usual margin. In the README a paragraph ends just above the picture and a heading starts below it,
+# and the heading's own top margin leaves more room below the picture than above it. Measured on GitHub, ink to ink, 20 units put the same
+# space above and below at the desktop width and within 1 px on a tablet and a phone.
+BANNER_LIFT = 20
 
 
 def banner_row(c, x, y, w, name, what, kind, h=36, stacked=False):
@@ -564,9 +568,8 @@ def banner_decision(c, cx, y):
 
 
 def banner(c):
-    c.text(c.w / 2, 38, "Evidence at Human Scale", fit("Evidence at Human Scale", c.inner, 24, least=20), True, c.p["text"], "middle", maxw=c.inner)
-    c.y = 54
-    c.y += c.para(c.m + 10, c.y, c.inner - 20, "Reference architecture for accountable decisions in agentic systems", 14, False, c.p["muted"], anchor="middle") + 10
+    # No title or subtitle: the README has both directly above the drawing, so it starts with its first panel, lifted by BANNER_LIFT.
+    c.y += BANNER_LIFT
     for i, (kind, heading, rows) in enumerate((("src", "Evidence stays distinct", BANNER_EVIDENCE), ("pkt", "One decision packet", BANNER_PACKET))):
         top = c.y
         c.rect(c.m, top, c.inner, 40 + len(rows) * 44 + 6, kind, rx=12, sw=2)
@@ -584,9 +587,7 @@ def banner(c):
 
 
 def banner_wide(c):
-    c.text(c.w / 2, 46, "Evidence at Human Scale", 34, True, c.p["text"], "middle", maxw=c.inner)
-    c.text(c.w / 2, 76, "Reference architecture for accountable decisions in agentic systems", 17, False, c.p["muted"], "middle", maxw=c.inner)
-    widths, gap, top, ph = [250, 288, 236], 26, 100, 224
+    widths, gap, top, ph = [250, 288, 236], 26, c.m + BANNER_LIFT, 224  # no title above the panels, lifted by BANNER_LIFT as in banner()
     xs, x = [], (c.w - sum(widths) - 2 * gap) / 2
     for w in widths:
         xs.append(x)

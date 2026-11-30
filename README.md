@@ -4,6 +4,17 @@
 
 When several systems and AI assistants feed one decision, the person who decides cannot easily tell what is a source record, what is a model's inference and what is missing. This repository shows, with one invented invoice, how to give that person one decision packet that keeps them apart, and how to keep advice, approval and execution separate. **[Start with the ten-minute path](#ten-minute-path).**
 
+<!-- banner:start -->
+<p align="center">
+<picture>
+<source media="(min-width: 900px) and (prefers-color-scheme:dark)" srcset="figures/banner-wide-dark.svg">
+<source media="(min-width: 900px)" srcset="figures/banner-wide-light.svg">
+<source media="(prefers-color-scheme: dark)" srcset="figures/banner-dark.svg">
+<img src="figures/banner-light.svg" alt="Three panels in sequence. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
+</picture>
+</p>
+<!-- banner:end -->
+
 ## Ten-minute path
 
 The path has five steps and takes about ten minutes. It starts with one invoice and ends with a first step you can take on Monday. You can read it without leaving this page; the links lead to optional detail.
@@ -85,7 +96,7 @@ python scripts/validate_examples.py         # validate the synthetic examples
 You need Python 3.9 or later. The repository is tested on Windows and Linux (nothing in it is platform-specific, so macOS should work too). The checks use no network and start no service or model. `validate_examples.py`, the second command, should print:
 
 ```text
-Evidence at Human Scale 1.0.9: example validation
+Evidence at Human Scale 1.0.10: example validation
 Synthetic data only. A pass is not evidence about any real system.
 
 [1/6] Schema bundle ...           PASS          102 evaluated
@@ -103,18 +114,7 @@ A stage passes only if it evaluated something, and a failing check names its cod
 <a id="where-to-go-next"></a>
 ## Go deeper
 
-The path ends with step 5. Everything below is optional depth.
-
-<!-- banner:start -->
-<p align="center">
-<picture>
-<source media="(min-width: 900px) and (prefers-color-scheme:dark)" srcset="figures/banner-wide-dark.svg">
-<source media="(min-width: 900px)" srcset="figures/banner-wide-light.svg">
-<source media="(prefers-color-scheme: dark)" srcset="figures/banner-dark.svg">
-<img src="figures/banner-light.svg" alt="Reference architecture for accountable decisions in agentic systems. Evidence stays distinct: goods receipt, source record; three-way match, deterministic finding; AI explanation, model inference. One decision packet: claims cite evidence, inferences remain labeled, conflicts and gaps stay visible, proposals are not actions. A person decides: approve or hold. Current evidence is rechecked before action.">
-</picture>
-</p>
-<!-- banner:end -->
+The five-step path is complete. From here, choose the level of detail you need.
 
 | Goal | Where |
 |---|---|
@@ -140,7 +140,7 @@ The design comes from an architecture engagement on a written case about a publi
 
 ## Citing, contributing, security
 
-- **Cite.** [`CITATION.cff`](CITATION.cff) lets GitHub offer *Cite this repository*. Cite the release by its version, `v1.0.9`, 27 November 2026.
+- **Cite.** [`CITATION.cff`](CITATION.cff) lets GitHub offer *Cite this repository*. Cite the release by its version, `v1.0.10`, 30 November 2026.
 - **Contribute.** [`CONTRIBUTING.md`](CONTRIBUTING.md) says what is welcome and how to run the checks before you open a pull request.
 - **Report a security concern.** [`SECURITY.md`](SECURITY.md) explains what counts and how to report it privately.
 - **Changes.** [`CHANGELOG.md`](CHANGELOG.md) lists what each release contains.
