@@ -3,7 +3,7 @@ message: "Please cite this repository by its version."
 title: "Evidence at Human Scale: Reference Architecture for Accountable Decisions in Agentic Systems"
 type: software
 version: "1.0.11"
-date-released: "2026-11-30"
+date-released: "2026-12-01"
 license: MIT
 authors:
   - family-names: Georgi

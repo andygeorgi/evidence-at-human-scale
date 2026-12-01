@@ -213,6 +213,19 @@ class MIN02AnOrdinaryCompletedRetrievalKeepsTheOrderOfItsTimes(unittest.TestCase
                 found = [f.message for f in semantics.check_missingness(scenario.model()) if f.code == "MISS001" and f.file.endswith("c03-SEL-0417-v1.json")]
                 self.assertEqual(found, expected)
 
+    def test_a_unit_behind_a_gap_that_only_the_selection_states_is_judged_at_that_gap_and_not_again_as_one_of_the_census(self):
+        """The packet bound to the selection leaves the gap out (MISS005 reports that), so only the selection states it: the unit is behind that gap all the same."""
+        late = "2026-11-23T10:00:00.000001Z"
+        scenario = fx.Scenario()
+
+        def change(d):
+            d["retrieval"][5]["completed_at"] = {"state": "known", "value": late}
+            next(m for m in d["conflicts_gaps"]["missingness"] if m["state"] == "not_retrieved")["completed_at"] = late
+        scenario.edit(SELECTION, change)
+        scenario.edit(PACKET, lambda d: d["coverage_omissions_gaps"].__setitem__("missingness", [m for m in d["coverage_omissions_gaps"]["missingness"] if m["state"] != "not_retrieved"]))
+        found = [(f.code, f.location) for f in semantics.check_missingness(scenario.model()) if f.code == "MISS001" and f.file.endswith("c03-SEL-0417-v1.json")]
+        self.assertEqual(found, [("MISS001", "/conflicts_gaps/missingness/1")])
+
     def test_a_unit_behind_a_gap_that_only_the_packet_states_is_judged_at_that_gap_and_not_again_as_one_of_the_census(self):
         scenario = fx.Scenario()
 

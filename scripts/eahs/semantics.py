@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import timezone
 from decimal import Decimal, InvalidOperation
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .disclosure import Decision, Viewer, binding_problems, differences, gap_entry, may_know, retrieval_entry
 from .findings import Finding, doc_for_contract
@@ -368,6 +368,29 @@ def _versions_in_conflict(model: Model, rec: Instance) -> Tuple[str, ...]:
     return answer.versions if answer.status == "CONFLICT" else ()
 
 
+def _by_identity(rec: Instance) -> tuple:
+    """The order in which a finding names one record out of several that qualify: the record id, then the version by the numbers in its name (v2 before v10), then the name. It does not depend on the order in which the
+    records were read or on the order in which a record lists its parents."""
+    return (rec.id, version_key(rec.version) or (), rec.version)
+
+
+def _first_unsettled(model: Model, records: Iterable[Instance]) -> Optional[Tuple[Instance, Tuple[str, ...]]]:
+    """The record, out of those that a current record or an active packet rests on, that keeps it from standing, with the versions in force together where that is the reason (() where it is not current), or None.
+
+    This is the one choice that LIFE002 and LIFE003 make. A record that is not current is named before a version of a record in conflict: the first is the reason that v1.0.10 reported (and it keeps its text), the second is the
+    one that this release adds, and it is named only where none of the records is non-current. Within each, the first by identity (`_by_identity`), so that the finding does not depend on the order of anything.
+    """
+    ordered = sorted(records, key=_by_identity)
+    for rec in ordered:
+        if rec.data["lifecycle"]["state"] != "current":
+            return rec, ()
+    for rec in ordered:
+        together = _versions_in_conflict(model, rec)
+        if together:
+            return rec, together
+    return None
+
+
 def _instant_text(moment) -> str:
     """An instant as UTC text, to the microsecond only where it has one: 2026-11-23T15:00:05Z, 2026-11-23T15:00:05.000001Z. An instant that the calendar of a UTC date cannot hold (a time of the first or last day of
     the range that an offset moves past it) is shown as it was written, with its own offset: the text names the same instant."""
@@ -418,15 +441,12 @@ def check_lifecycle(model: Model) -> List[Finding]:
             if newer is None or newer.id != rec.id or not is_later(newer.version, rec.version):
                 out.append(_f("LIFE001", "a superseded record must name a later version of itself as its replacement", rec, "/lifecycle/replacement_reference", DOC_LINEAGE))
         if lc["state"] == "current":
-            for anc in sorted(ancestors(model, rec).values(), key=lambda a: (a.id, a.version)):
-                if anc.data["lifecycle"]["state"] != "current":
-                    out.append(_f("LIFE002", "still current, but derived from %s %s which is %s: a correction must invalidate its derivatives" % (anc.id, anc.version, anc.data["lifecycle"]["state"]), rec, "/lifecycle/state", DOC_LINEAGE))
-                    break
-                together = _versions_in_conflict(model, anc)
-                if together:
-                    out.append(_f("LIFE002", "still current, but derived from %s %s, a version of a record whose versions %s are in force together: a conflict between versions must be settled before a record that rests on one of them stays current" % (
-                        anc.id, anc.version, " and ".join(together)), rec, "/lifecycle/state", DOC_LINEAGE))
-                    break
+            unsettled = _first_unsettled(model, ancestors(model, rec).values())
+            if unsettled is not None:
+                anc, together = unsettled
+                out.append(_f("LIFE002", "still current, but derived from %s %s which is %s: a correction must invalidate its derivatives" % (anc.id, anc.version, anc.data["lifecycle"]["state"]) if not together else
+                                         "still current, but derived from %s %s, a version of a record whose versions %s are in force together: a conflict between versions must be settled before a record that rests on one of them stays current" % (
+                                             anc.id, anc.version, " and ".join(together)), rec, "/lifecycle/state", DOC_LINEAGE))
     for pkt in model.of("C04"):
         if packet_active(pkt):
             basis = _non_current_basis(model, pkt)
@@ -464,22 +484,11 @@ def check_lifecycle(model: Model) -> List[Finding]:
 def _non_current_basis(model: Model, pkt: Instance) -> Optional[Tuple[Instance, Tuple[str, ...]]]:
     """A C02 record that the packet rests on (`packet_basis_refs`) and that is not current, or is a version of a record whose versions are in force together (`_versions_in_conflict`), with the versions that are, or None.
 
-    Where there are several, the first by name: the finding does not depend on the order of the packet's lists, and a packet that has to be given up is given up once. A record that is not current is named for its state;
-    a current one is named for the conflict of its record.
+    The choice among several is `_first_unsettled`: the finding does not depend on the order of the packet's lists, a packet that has to be given up is given up once, and a record that is not current is named for its
+    state before a version of a record in conflict is named for the conflict. A record that does not exist is not one this check names (`REF001` reports it).
     """
     named = {(ref.record_id, ref.version) for ref in packet_basis_refs(pkt)}
-    gone: List[Tuple[Instance, Tuple[str, ...]]] = []
-    for record_id, version in named:
-        rec = model.get("C02", record_id, version)
-        if rec is None:
-            continue
-        if rec.data["lifecycle"]["state"] != "current":
-            gone.append((rec, ()))
-        else:
-            together = _versions_in_conflict(model, rec)
-            if together:
-                gone.append((rec, together))
-    return min(gone, key=lambda item: (item[0].id, version_key(item[0].version) or (), item[0].version)) if gone else None
+    return _first_unsettled(model, [rec for rec in (model.get("C02", record_id, version) for record_id, version in named) if rec is not None])
 
 
 def _later_versions(model: Model, pkt: Instance) -> List[str]:

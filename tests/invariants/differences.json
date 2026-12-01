@@ -90,9 +90,10 @@
         "reason PRECONDITION_FAILED added only where the record that the commit check now refuses was the evidence that a precondition needed, so that the precondition no longer holds"
       ],
       "why": "A record id names one thing; at one instant it cannot have two current versions, and nothing may pick between them by file order or by the highest name. The conflict is reported, and evidence whose identity is in conflict is not relied on.",
+      "not_allowed": "A LIFE002 or LIFE003 finding that v1.0.10 also reported (a record that is not current) keeps its message in every state, except as DERIVED-LIFE002-ORDER says. Where a current record or an active packet rests on both a record that is not current and a version of a record in conflict, the finding names the record that is not current, and the conflict is named only where none of them is not current.",
       "stored_states_that_satisfy_the_condition": [
-        {"state": "evaluation case CASE-LIN-03 (examples/13-evaluation-cases/cases.json): GR-5521 v1 is made current again while GR-5521 v2 is current", "old": ["LIN003"], "new": ["AUTH004", "LIFE002", "LIFE003", "LIFE008", "LIN003"], "governing": "MAJ-04 for LIFE008, LIFE002 and LIFE003; DERIVED-AUTH004 for AUTH004"},
-        {"state": "evaluation case CASE-LIFE-01: M3W-0417 v1 is made current again while M3W-0417 v2 is current", "old": ["LIFE002"], "new": ["AUTH004", "LIFE002", "LIFE003", "LIFE008"], "governing": "MAJ-04 for LIFE008 and LIFE003; DERIVED-AUTH004 for AUTH004; LIFE002 is the code the case always declared"}
+        {"state": "evaluation case CASE-LIN-03 (examples/13-evaluation-cases/cases.json): GR-5521 v1 is made current again while GR-5521 v2 is current", "old": ["LIN003"], "new": ["AUTH004", "LIFE002", "LIFE003", "LIFE008", "LIN003"], "governing": "MAJ-04 for LIFE008, LIFE002 and LIFE003; DERIVED-REPLAY for AUTH004"},
+        {"state": "evaluation case CASE-LIFE-01: M3W-0417 v1 is made current again while M3W-0417 v2 is current", "old": ["LIFE002"], "new": ["AUTH004", "LIFE002", "LIFE003", "LIFE008"], "governing": "MAJ-04 for LIFE008 and LIFE003; DERIVED-REPLAY for AUTH004; LIFE002 is the code the case always declared"}
       ]
     },
     {
@@ -109,9 +110,9 @@
       "id": "MIN-02",
       "kind": "minor",
       "invariant": "A snapshot is complete as of its as-of time",
-      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly or is not stated (unknown).",
+      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly or is not stated (unknown); or states no time at which it was attempted that can be compared exactly (the attempt time is unknown or is not a time that can be compared exactly).",
       "old": "No finding.",
-      "new": "MISS001 at the unit (/retrieval/N): a retrieval does not complete before it is attempted, and a snapshot as of one time does not contain a retrieval that completed after it.",
+      "new": "MISS001 at the unit (/retrieval/N): a retrieval does not complete before it is attempted, a snapshot as of one time does not contain a retrieval that completed after it, and a completed retrieval whose attempt or completion time cannot be compared exactly cannot be shown to have been attempted before it completed, or to have completed by the as-of time.",
       "allowed": ["semantic MISS001 added at /retrieval/N of the selection"],
       "why": "The census of a snapshot has the same chronology as the gaps that rest on it."
     },
@@ -159,14 +160,31 @@
       "why": "The documentation promised that the reader refuses a number that a double cannot keep; a whole number was an exception that nothing said."
     },
     {
-      "id": "DERIVED-AUTH004",
+      "id": "DERIVED-REPLAY",
       "kind": "derived",
       "invariant": "A, B, D",
-      "state": "A receipt whose replayed attempt is in the state of MAJ-01, MAJ-02 or MAJ-04. The replay is the commit check for the receipt's proposal and grant at the time the receipt was submitted, over the ledger of the receipts before it: the attempt is in the state of MAJ-01 or MAJ-04 when the records it cites, or the inputs of those, are in that state; it is in the state of MAJ-02 when an earlier receipt in that ledger, or a rule that the replay evaluates, is.",
-      "old": "The replay allowed the attempt, so the receipt agreed with it (or blocked it, so that the receipt was reported).",
-      "new": "The receipt says an action ran that the commit check would now have blocked: AUTH004 (and the report is gone where the commit check no longer blocks).",
-      "allowed": ["semantic AUTH004 added for that receipt, or removed for a receipt whose replayed attempt the commit check no longer blocks"],
-      "why": "The receipt check replays the commit check; when the commit check changes for a state of a family above, so does the replay."
+      "state": "A receipt whose replayed attempt is in the state of MAJ-01, MAJ-02, MAJ-04 or DERIVED-EVIDENCE-ELIGIBILITY. The replay is the commit check for the receipt's proposal and grant at the time the receipt was submitted, over the ledger of the receipts before it: the attempt is in the state of MAJ-01 or MAJ-04 when the records it cites, or the inputs of those, are in that state; it is in the state of MAJ-02 when an earlier receipt in that ledger, or a rule that the replay evaluates, is.",
+      "old": "The replay allowed the attempt, or blocked it for the reasons of v1.0.10, and the receipt was held to that.",
+      "new": "The receipt is held to the decision of the commit check as it is now, by the same three checks of the receipt: AUTH004 (the commit check blocks an attempt that the receipt says ran), AUTH005 (the reason of a rejection does not name a blocking check) and AUTH007 (the reason of a rejection cites a check that does not fail, or the commit check passes a rejected attempt).",
+      "allowed": [
+        "semantic AUTH004, AUTH005 or AUTH007 added for that receipt, or removed for a receipt whose replayed attempt the commit check no longer blocks or no longer blocks for the same checks",
+        "the text of an existing AUTH004, AUTH005 or AUTH007 finding only where the codes of the replayed decision differ: the findings list the codes of that decision (code, file and location unchanged)"
+      ],
+      "why": "The three checks of a receipt are one function of the receipt and of the replayed decision, and the function is the same in v1.0.10 and v1.0.11 (its source is unchanged). When the commit check changes for a state of a family above, so does the replay, and with it what the receipt is held to."
+    },
+    {
+      "id": "DERIVED-EVIDENCE-ELIGIBILITY",
+      "kind": "derived",
+      "invariant": "A, D",
+      "state": "A precondition on evidence (a rule of type evidence_payload_equals or evidence_fresh) selects, among the records that the evaluated proposal and grant cite, a record that is in the state of MAJ-01 or MAJ-04: it, or an input it declares at any depth, declares a parent that does not resolve, or an input was not available or not current at the attempt, or its versions are in conflict, cannot be put in order or include one whose time cannot be compared exactly.",
+      "old": "The record was usable evidence whenever it had been admitted and was current itself, so the rule judged it, and it was counted among the records that satisfy the rule or that do not.",
+      "new": "The record is not usable evidence (gateway.usable_at is false), so the rule does not judge it: it is refused for its own reason where it is cited (EVIDENCE_UNRESOLVED, EVIDENCE_NOT_CURRENT, EVIDENCE_TIME_UNKNOWN), and the rule holds only if at least one usable record that it selects exists and every one of those satisfies it.",
+      "allowed": [
+        "reason PRECONDITION_FAILED added, where the records that the rule still selects are none or fail it",
+        "reason PRECONDITION_FAILED removed, where a record that failed the rule is no longer selected and the records that remain satisfy it (the attempt is then blocked for the record that is refused, by the reasons of MAJ-01 and MAJ-04)",
+        "the text of an existing PRECONDITION_FAILED reason only: the clause that names the cited records that disagree ('satisfied by P, not by Q') lists the usable records only, and is not there where fewer than two records are selected"
+      ],
+      "why": "A rule reads only evidence that can be relied on. Evidence whose ancestry or versions cannot be relied on is refused where it is cited, and it is neither a witness for a rule nor one against it."
     },
     {
       "id": "METADATA",

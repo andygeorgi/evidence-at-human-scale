@@ -140,7 +140,7 @@ The design comes from an architecture engagement on a written case about a publi
 
 ## Citing, contributing, security
 
-- **Cite.** [`CITATION.cff`](CITATION.cff) lets GitHub offer *Cite this repository*. Cite the release by its version, `v1.0.11`, 30 November 2026.
+- **Cite.** [`CITATION.cff`](CITATION.cff) lets GitHub offer *Cite this repository*. Cite the release by its version, `v1.0.11`, 1 December 2026.
 - **Contribute.** [`CONTRIBUTING.md`](CONTRIBUTING.md) says what is welcome and how to run the checks before you open a pull request.
 - **Report a security concern.** [`SECURITY.md`](SECURITY.md) explains what counts and how to report it privately.
 - **Changes.** [`CHANGELOG.md`](CHANGELOG.md) lists what each release contains.

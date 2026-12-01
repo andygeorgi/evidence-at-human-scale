@@ -4,6 +4,7 @@ The matrices in tests/invariants state each contract as rows: a state, and what 
 the checks. Here the two are held against each other, and the matrices against themselves; nothing here runs a check. A row that disagrees with its oracle misreads the contract in one of them, and
 the checks are not asked until it is put right.
 """
+import json
 import unittest
 from fractions import Fraction
 
@@ -285,6 +286,42 @@ class TheOraclesTreatTheBoundariesAsTheContractsSayThey(unittest.TestCase):
         self.assertTrue(oracle.numbers_equal("1e23", "int:100000000000000000000000"))
         self.assertTrue(oracle.numbers_equal("18400", "18400.0"))
         self.assertFalse(oracle.numbers_equal("1e23", "int:100000000000000000000001"))
+
+
+class TheDeclaredDifferencesAreWellFormed(unittest.TestCase):
+    """The differences from v1.0.10 that this release intends are declared before the two are compared (tests/invariants/differences.json). The comparison needs a copy of v1.0.10 and is not part of the suite,
+    so the suite holds the list to its own shape: no difference is allowed that no family names, and no row of a matrix points at a family that is not declared."""
+
+    def load(self):
+        return json.loads((mx.MATRICES / "differences.json").read_text(encoding="utf-8"))
+
+    def test_it_names_the_release_that_it_is_compared_with(self):
+        baseline = self.load()["baseline"]
+        self.assertEqual((baseline["tag"], baseline["tag_object"], baseline["commit"]),
+                         ("v1.0.10", "07f08b8aec21b2cfd796baa0dbb284f599eb56ac", "809d80b7ba191736e80df23752eadbfcb4884cfd"))
+
+    def test_each_family_says_where_it_applies_what_it_allows_and_why(self):
+        ids = []
+        for family in self.load()["families"]:
+            with self.subTest(family["id"]):
+                ids.append(family["id"])
+                for key in ("kind", "invariant", "state", "old", "new", "why"):
+                    self.assertTrue(isinstance(family.get(key), str) and family[key], key)
+                self.assertIn(family["kind"], ("material", "minor", "derived", "metadata"))
+                self.assertTrue(family["allowed"] and all(isinstance(item, str) and item for item in family["allowed"]), "a family lists what it allows")
+        self.assertEqual(len(ids), len(set(ids)), "an id is used twice")
+
+    def test_the_four_material_defects_the_six_minor_ones_and_the_release_metadata_are_each_declared(self):
+        ids = {family["id"] for family in self.load()["families"]}
+        self.assertLessEqual({"MAJ-01", "MAJ-02", "MAJ-03", "MAJ-04", "MIN-01", "MIN-02", "MIN-03", "MIN-04", "MIN-05", "MIN-06", "METADATA"}, ids)
+
+    def test_a_row_that_a_defect_changes_points_at_a_family_that_is_declared(self):
+        ids = {family["id"] for family in self.load()["families"]}
+        for name in mx.NAMES:
+            for row in mx.rows(name):
+                if "defect" in row:
+                    with self.subTest(row["id"]):
+                        self.assertIn(row["defect"], ids)
 
 
 if __name__ == "__main__":

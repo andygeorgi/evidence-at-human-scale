@@ -10,6 +10,10 @@ may touch the raw data.
 """
 import ast
 import contextlib
+import itertools
+import json
+import os
+import subprocess
 import sys
 import unittest
 from datetime import timedelta
@@ -155,6 +159,73 @@ class Ancestry(unittest.TestCase):
         found = [(f.code, f.file.replace("\\", "/").rsplit("/", 1)[-1], f.location) for f in semantics.check_references(scenario.model()) if f.code == "REF001"]
         self.assertEqual(found, [("REF001", "c02-ANC-P1-v1.json", "/lineage/parent_references/0")])
 
+    def test_a_parent_that_became_available_after_its_child_was_admitted_is_reported_at_the_child_and_not_at_what_rests_on_the_child(self):
+        """LIN008 judges the parents that a record declares against its own admission. ANC-B arrived after ANC-A was admitted (a fault of ANC-A), and before the record that rests on ANC-A was admitted: that
+        record is not at fault, and nothing at its level is reported, though ANC-B is one of its ancestors."""
+        hour = 3600 * 10 ** 6
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-B", "v1", kind="leaf", admitted=fx.at(-4 * hour))
+        fx.node(scenario, "ANC-A", "v1", parents=[("ANC-B", "v1")], admitted=fx.at(-6 * hour), ingested=fx.at(-6 * hour))
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-A", "v1")], admitted=fx.at(-5 * hour))
+        found = [(f.file.replace("\\", "/").rsplit("/", 1)[-1], f.location) for f in semantics.check_lineage(scenario.model()) if f.code == "LIN008"]
+        self.assertEqual(found, [("c02-ANC-A-v1.json", "/lineage/parent_references/0")])
+
+    def test_what_a_record_rests_on_is_the_resolved_ancestry_and_a_record_that_declares_only_parents_that_do_not_exist_is_not_a_root(self):
+        """`roots` and `origins` are views of the canonical resolver. A record that declares parents is not the root of a derivation, whether or not those parents exist: a parent that does not exist leaves no origin
+        to count, and it does not make the record that declares it one (that would count an origin that nothing declares)."""
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-L", "v1", kind="leaf")
+        fx.node(scenario, "ANC-A", "v1", parents=[("ANC-X", "v1")])                        # declares one parent, and it does not exist
+        fx.node(scenario, "ANC-B", "v1", parents=[("ANC-X", "v1"), ("ANC-L", "v1")])       # declares two parents, one of them exists
+        fx.node(scenario, "ANC-ON-A", "v1", parents=[("ANC-A", "v1")])
+        fx.node(scenario, "ANC-ON-B", "v1", parents=[("ANC-B", "v1")])
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-ON-A", "v1")])
+        model = scenario.model()
+        roots = lambda record_id: semantics.roots(model, model.get("C02", record_id, "v1"))
+        self.assertEqual(roots("ANC-ON-A"), set(), "ANC-A declares a parent, so it is not a root, and its parent is not there")
+        self.assertEqual(roots(fx.MATCH_ID), set())
+        self.assertEqual(semantics.origins(model, model.get("C02", "ANC-ON-A", "v1")), {})
+        self.assertEqual(roots("ANC-ON-B"), {("ANC-L", "v1")}, "the parent that exists is followed to its root")
+        self.assertEqual(roots("ANC-A"), {("ANC-A", "v1")}, "a record whose parent list names nothing that exists rests on no ancestry of the set: it stands for itself")
+        self.assertEqual(roots("ANC-L"), {("ANC-L", "v1")}, "a record with no parents is its own root")
+
+    def test_a_record_whose_list_of_parents_cannot_be_read_is_not_a_root_and_what_rests_on_it_has_no_origin(self):
+        """A parent list that is missing, or is not a list, is a declaration that cannot be read (an unresolved entry of its own), and the record that holds it is not the root of a derivation: nothing says what it
+        rests on, and an origin is not made up for it. What rests on such a record has no origin either, and a record that has no ancestry at all is still its own root."""
+        for name, damage, place in (("missing", lambda lineage: lineage.pop("parent_references"), "/lineage"),
+                                    ("a text", lambda lineage: lineage.__setitem__("parent_references", "ANC-B v1"), "/lineage/parent_references"),
+                                    ("null", lambda lineage: lineage.__setitem__("parent_references", None), "/lineage/parent_references")):
+            with self.subTest(name):
+                scenario = fx.release_scenario()
+                fx.node(scenario, "ANC-B", "v1", kind="leaf")
+                fx.node(scenario, "ANC-A", "v1", parents=[("ANC-B", "v1")])
+                scenario.edit(("C02", "ANC-A", "v1"), lambda d, damage=damage: damage(d["lineage"]))
+                fx.node(scenario, "ANC-R", "v1", parents=[("ANC-A", "v1")])
+                fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-R", "v1")])
+                model = scenario.model()
+                record = lambda record_id: model.get("C02", record_id, "v1")
+                self.assertEqual(semantics.roots(model, record("ANC-R")), set())
+                self.assertEqual(semantics.origins(model, record("ANC-R")), {})
+                self.assertEqual(semantics.roots(model, record("ANC-B")), {("ANC-B", "v1")})
+                self.assertEqual([(u.child[1], u.path) for u in gateway.resolve_declared_ancestry(model, record("ANC-R")).unresolved], [("ANC-A", place)])
+
+    def test_the_order_of_the_parents_decides_neither_the_order_of_what_a_record_rests_on_nor_the_order_of_the_reasons(self):
+        """Two inputs of one level each declare a parent that does not exist. The records of a level are taken in the order of their identities, so the resolver and the commit check give the same list, in the same order,
+        whichever way the cited record lists its parents."""
+        answers = []
+        for order in ("AB", "BA"):
+            scenario = fx.release_scenario()
+            fx.node(scenario, "ANC-A", "v1", parents=[("ANC-X", "v1")])
+            fx.node(scenario, "ANC-B", "v1", parents=[("ANC-Y", "v1")])
+            fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-%s" % name, "v1") for name in order])
+            model = scenario.model()
+            found = gateway.resolve_declared_ancestry(model, model.get("C02", fx.MATCH_ID, "v1"))
+            answers.append(([record.id for record in found.resolved], [(gone.child[1], gone.record_id) for gone in found.unresolved], [(r.code, r.message) for r in fx.decide(model).reasons]))
+        self.assertEqual(answers[0], answers[1])
+        self.assertEqual(answers[0][0], ["ANC-A", "ANC-B"])
+        self.assertEqual(answers[0][1], [("ANC-A", "ANC-X"), ("ANC-B", "ANC-Y")])
+        self.assertEqual([code for code, _ in answers[0][2]], ["EVIDENCE_UNRESOLVED", "EVIDENCE_UNRESOLVED", "PRECONDITION_FAILED"])
+
     def test_a_current_record_with_two_ancestors_that_are_not_current_is_reported_once_and_names_the_first_by_identity(self):
         """LIFE002 is one finding for the record, and the ancestor it names does not depend on the order in which the record declares its parents. It holds for ancestors that are withdrawn and for ancestors whose
         versions are in force together."""
@@ -172,6 +243,33 @@ class Ancestry(unittest.TestCase):
                     found = [f for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE002" and f.file.replace("\\", "/").endswith("c02-ANC-R-v1.json")]
                     self.assertEqual(len(found), 1)
                     self.assertIn("derived from ANC-P1 v1" + (" which is withdrawn" if how == "withdrawn" else ", a version of a record whose versions v1 and v2 are in force together"), found[0].message)
+
+    def test_a_record_that_is_not_current_is_named_before_a_conflict_between_versions_of_another_ancestor(self):
+        """A current record rests on ANC-A v1, a version of a record whose two versions are current together, and on ANC-Z v1, which a later version replaced without any overlap. v1.0.10 named ANC-Z v1, the only
+        ancestor that is not current, and the finding keeps that text: the conflict is named only where no ancestor is non-current, whichever of the two sorts first and whichever way the parents are listed."""
+        hour = 3600 * 10 ** 6
+        for parents, expected in (([("ANC-A", "v1"), ("ANC-Z", "v1")], "derived from ANC-Z v1 which is superseded: a correction must invalidate its derivatives"),
+                                  ([("ANC-Z", "v1"), ("ANC-A", "v1")], "derived from ANC-Z v1 which is superseded: a correction must invalidate its derivatives"),
+                                  ([("ANC-A", "v1")], "derived from ANC-A v1, a version of a record whose versions v1 and v2 are in force together: a conflict between versions must be settled before a record that rests on one of them stays current")):
+            with self.subTest(parents=parents):
+                scenario = fx.release_scenario()
+                fx.node(scenario, "ANC-A", "v1")
+                fx.node(scenario, "ANC-A", "v2")
+                fx.node(scenario, "ANC-Z", "v1", state="superseded", effective=fx.at(-hour), replacement=("ANC-Z", "v2"))
+                fx.node(scenario, "ANC-Z", "v2", admitted=fx.at(-hour))
+                fx.node(scenario, fx.MATCH_ID, "v1", parents=parents)
+                found = [f.message for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE002" and f.file.replace("\\", "/").endswith("c02-M3W-ANC-v1.json")]
+                self.assertEqual(found, ["still current, but " + expected])
+
+    def test_the_first_ancestor_by_identity_is_named_at_any_distance_from_the_record(self):
+        """ANC-B is the nearest ancestor and ANC-A the one it rests on: both are withdrawn, and the finding names ANC-A, the first by identity, as it does for two ancestors at one distance."""
+        hour = 3600 * 10 ** 6
+        scenario = fx.release_scenario()
+        fx.node(scenario, "ANC-A", "v1", kind="leaf", state="withdrawn", effective=fx.at(-2 * hour))
+        fx.node(scenario, "ANC-B", "v1", parents=[("ANC-A", "v1")], state="withdrawn", effective=fx.at(-2 * hour))
+        fx.node(scenario, fx.MATCH_ID, "v1", parents=[("ANC-B", "v1")])
+        found = [f.message for f in semantics.check_lifecycle(scenario.model()) if f.code == "LIFE002" and f.file.replace("\\", "/").endswith("c02-M3W-ANC-v1.json")]
+        self.assertEqual(found, ["still current, but derived from ANC-A v1 which is withdrawn: a correction must invalidate its derivatives"])
 
     def test_an_input_that_is_cited_itself_is_judged_at_its_own_citation_and_is_not_named_a_second_time(self):
         scenario = fx.release_scenario()
@@ -410,6 +508,50 @@ class Quantities(unittest.TestCase):
                 decision = fx.decide(model)
                 self.assertFalse(decision.allow, "0.1 and 0.1 and 1e-20 are more than 0.2")
                 self.assertEqual(sorted(set(decision.codes)), ["CUMULATIVE_LIMIT"])
+
+    def test_effects_that_name_no_id_are_not_the_same_effect_in_two_versions_of_a_receipt(self):
+        """An effect that has an id is the same effect wherever a version lists it, and it counts once, at the largest quantity. An effect that names no id cannot be told from another by anything but its place in its
+        version, and two versions are not one place: each counts. The attempt holds what they add up to."""
+        for named, expected in ((False, 2), (True, 1)):
+            with self.subTest(named=named):
+                scenario = fx.Scenario()
+                scenario.edit(fx.RELEASE, lambda d: next(p for p in d["action"]["typed_parameters"] if p["name"] == "amount_eur").__setitem__("value", fx.number("1")))
+                fx.set_cap(scenario, "release", "10")
+                effects = [{"id": "SAME", "q": "1"}] if named else ["1"]
+                fx.add_prior_receipt(scenario, "release", effects, later_versions=[{"effects": effects}])
+                if not named:
+                    for version in ("v1", "v2"):
+                        scenario.edit(("C07", "RCP-PRIOR", version), lambda d: [effect.pop("effect_id") for effect in d["outcome"]["observed_effects"]])
+                self.assertEqual(fx.ledger_entry(scenario.model(), "release").quantity, expected)
+
+    def test_two_descriptions_of_one_attempt_are_held_from_the_earlier_start_and_from_an_unknown_one_when_either_is_unknown(self):
+        hour = 3600 * 10 ** 6
+        early, late = fx.at(-2 * hour), fx.at(-hour)
+        entry = lambda start, receipt: gateway.LedgerEntry("G", "scope", "EUR", 1, "consumed", start, receipt)
+        for first, second in ((entry(early, "RCP-2"), entry(late, "RCP-1")), (entry(late, "RCP-1"), entry(early, "RCP-2"))):
+            merged = gateway._one_attempt(first, second)
+            self.assertEqual((merged.start, merged.receipt), (early, "RCP-1"))
+        for first, second in ((entry(None, "RCP-1"), entry(early, "RCP-2")), (entry(early, "RCP-2"), entry(None, "RCP-1"))):
+            self.assertIsNone(gateway._one_attempt(first, second).start)
+
+    def test_an_attempt_that_two_receipts_describe_is_held_from_its_earliest_submission(self):
+        for first, second in (("PRIOR", "PRIOR2"), ("PRIOR2", "PRIOR")):
+            with self.subTest(earlier=first):
+                scenario = fx.Scenario()
+                fx.set_cap(scenario, "release", "10")
+                fx.add_prior_receipt(scenario, "release", ["1"], name=first, attempt="PRIOR", submitted="2026-11-23T15:00:00Z")
+                fx.add_prior_receipt(scenario, "release", ["1"], name=second, attempt="PRIOR", submitted="2026-11-23T15:10:00Z")
+                self.assertEqual(fx.ledger_entry(scenario.model(), "release").start, fx.ts("2026-11-23T15:00:00Z"))
+
+    def test_a_limit_that_is_not_a_quantity_cannot_be_read_and_blocks_without_raising(self):
+        """No document can state NaN (the strict reader refuses it), but a caller can hand one over: it is a number that is not a quantity, and the check blocks, in the per-action limit and in the cumulative limit
+        alike. A cap of infinity is the one limit that is not one: it holds everything."""
+        for place, code in (("per_action_limits", "PER_ACTION_LIMIT"), ("cumulative_limits", "CUMULATIVE_LIMIT")):
+            for value, verdict in ((float("nan"), "BLOCK"), (float("-inf"), "BLOCK"), (-1, "BLOCK"), (True, "BLOCK"), ("5", "BLOCK"), (None, "BLOCK"), (float("inf"), "ALLOW")):
+                with self.subTest(place=place, value=repr(value)):
+                    scenario = fx.Scenario()
+                    scenario.edit(fx.APPROVAL, lambda d, place=place, value=value: d["limits_lifecycle"][place][0].__setitem__("quantity", value))
+                    self.assertEqual(fx.outcome(fx.decide(scenario.model())), (verdict, [code] if verdict == "BLOCK" else []))
 
     def test_the_decision_does_not_read_the_display_form_of_a_sum(self):
         """`_plain` makes the number that is shown (the reservation's `counted_before`). Corrupting it changes what is shown and nothing that is decided."""
@@ -805,6 +947,33 @@ class ThePacketRestsOnCurrentRecords(unittest.TestCase):
             rec, together = semantics._non_current_basis(model, model.get(*self.PACKET))
         self.assertEqual((rec.id, rec.version, together), ("ANC-Z", "v2", ()))
 
+    def reopened(self, scenario):
+        """The earlier version of the record that the packet cites is current again: its two versions are in force together."""
+        scenario.edit(("C02", "M3W-0417", "v1"), lambda d: d.__setitem__("lifecycle", {"state": "current", "effective_time": d["producer_admission"]["admission_time"], "reason": "Reopened by a test."}))
+
+    def test_a_record_that_is_not_current_is_named_before_a_conflict_between_versions_of_another_record(self):
+        """The packet cites M3W-0417 v2, a version of a record whose two versions are current together, and PO-77231 v1. v1.0.10 named PO-77231 v1 once it was withdrawn, and the finding keeps that text although
+        M3W-0417 sorts first: the conflict is named only where no record that the packet cites is non-current."""
+        scenario = fx.Scenario()
+        self.reopened(scenario)
+        self.assertEqual(self.life003(scenario.model()), ["packet is still active but cites M3W-0417 v2, a version of a record whose versions v1 and v2 are in force together"])
+        self.withdrawn(scenario, ("C02", "PO-77231", "v1"))
+        self.assertEqual(self.life003(scenario.model()), ["packet is still active but cites PO-77231 v1 which is withdrawn"])
+
+    def test_the_record_that_is_named_does_not_depend_on_the_order_in_which_the_records_are_given(self):
+        scenario = fx.Scenario()
+        self.reopened(scenario)
+        self.withdrawn(scenario, ("C02", "PO-77231", "v1"), ("C02", "DUP-0417", "v1"))
+        model = scenario.model()
+        records = [model.get("C02", record_id, version) for record_id, version in (("M3W-0417", "v2"), ("PO-77231", "v1"), ("DUP-0417", "v1"), ("SCR-S1042", "v2"))]
+        for given in itertools.permutations(records):
+            rec, together = semantics._first_unsettled(model, given)
+            self.assertEqual((rec.id, rec.version, together), ("DUP-0417", "v1", ()), [r.id for r in given])
+        for given in itertools.permutations([records[0], records[3]]):
+            rec, together = semantics._first_unsettled(model, given)
+            self.assertEqual((rec.id, rec.version, together), ("M3W-0417", "v2", ("v1", "v2")))
+        self.assertIsNone(semantics._first_unsettled(model, [records[3]]))
+
     def test_a_record_that_does_not_exist_is_not_a_finding_of_this_check(self):
         scenario = fx.Scenario()
 
@@ -953,6 +1122,51 @@ class EffectiveVersion(unittest.TestCase):
                 found = {(f.code, f.file.replace("\\", "/").rsplit("/", 1)[-1]) for f in semantics.check_lifecycle(model)}
                 self.assertIn(("LIFE002", "c02-ANC-CHILD-v1.json"), found)
                 self.assertEqual({code for code, name in found if name.startswith("c02-ANC-X-")}, {"LIFE008"})
+
+
+class NothingFollowsTheOrderOfASet(unittest.TestCase):
+    """A set of strings is iterated in an order that depends on PYTHONHASHSEED. A finding that lists what a set holds, or a list of findings that follows a set of record ids, would differ from one run to the next
+    without any change in the records. The state of invariant_hashseed.py makes the checks list four records that are in conflict (LIFE008), four reviews that do not qualify (one ROLE004 that names the four reasons)
+    and three origins that two inferences share (COR002 names them): it is answered under eight seeds, and the answers are the same, and in the order of identity."""
+
+    SEEDS = (0, 1, 2, 3, 4, 5, 6, 7)
+
+    @classmethod
+    def setUpClass(cls):
+        script = str(Path(__file__).resolve().parent / "invariant_hashseed.py")
+        running = {seed: subprocess.Popen([sys.executable, script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=dict(os.environ, PYTHONHASHSEED=str(seed))) for seed in cls.SEEDS}
+        cls.answers = {}
+        for seed, process in running.items():
+            out, err = process.communicate()
+            if process.returncode:
+                raise AssertionError("the state could not be answered under PYTHONHASHSEED=%d: %s" % (seed, err[-800:]))
+            cls.answers[seed] = out
+
+    def found(self):
+        return json.loads(self.answers[self.SEEDS[0]])["findings"]
+
+    def test_the_answer_is_the_same_under_every_seed(self):
+        self.assertEqual(len(set(self.answers.values())), 1, "the findings, or the order of what they list, depend on the hash seed")
+
+    def test_the_names_that_take_part_in_an_ambiguity_of_order_are_in_the_order_of_the_names(self):
+        answer = json.loads(self.answers[self.SEEDS[0]])
+        self.assertEqual(answer["ambiguous"], ["v0001", "v001", "v01", "v1"])
+        self.assertEqual([name for name, why in answer["problems"]], ["v0001", "v001", "v01", "v1"])
+
+    def test_the_records_in_conflict_are_in_the_order_of_their_identity(self):
+        files = [name for code, name, location, message in self.found() if code == "LIFE008"]
+        self.assertEqual(files, ["c02-ANC-Q%d-v%d.json" % (record, version) for record in (1, 2, 3, 4) for version in (1, 2)])
+
+    def test_the_reasons_that_a_review_does_not_qualify_are_in_the_order_of_their_text(self):
+        message = next(message for code, name, location, message in self.found() if code == "ROLE004")
+        reasons = message.split("the packet it rests on; ", 1)[1].split("; ")
+        self.assertEqual(len(reasons), 4)
+        self.assertEqual(reasons, sorted(reasons))
+
+    def test_the_origins_that_two_inferences_share_are_in_the_order_of_their_names(self):
+        messages = {message for code, name, location, message in self.found() if code == "COR002"}
+        self.assertEqual(len(messages), 1)
+        self.assertIn("rest on the same origin (GR-5521 v1, INV-2026-0417 v1, PO-77231 v1);", messages.pop())
 
 
 if __name__ == "__main__":
