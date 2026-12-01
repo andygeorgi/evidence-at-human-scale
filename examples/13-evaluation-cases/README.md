@@ -52,7 +52,7 @@ To try your own, add a case to `scripts/build_example_data.py` (`case_file`) and
 |---|---|---|---|
 | `CASE-LIN-01` | A derivation that cycles back to itself | `LIN001` | Derivation ancestry must be acyclic; a record cannot rest on something that rests on it. |
 | `CASE-LIN-02` | A relationship type outside the vocabulary | `LIN002` | Typed relationships use the domain's declared vocabulary (contradiction, supersession, validation, invalidation). |
-| `CASE-LIN-03` | A supersession the older record does not acknowledge | `LIN003` | If a newer version supersedes an older one, the older one must say so and name its replacement. |
+| `CASE-LIN-03` | A supersession the older record does not acknowledge | `AUTH004`, `LIFE002`, `LIFE003`, `LIFE008`, `LIN003` | If a newer version supersedes an older one, the older one must say so and name its replacement. See [the note under Lifecycle](#two-cases-that-also-show-a-version-conflict). |
 
 ### Kinds
 
@@ -72,9 +72,13 @@ To try your own, add a case to `scripts/build_example_data.py` (`case_file`) and
 
 | Case | Mutation | Expect | Why |
 |---|---|---|---|
-| `CASE-LIFE-01` | A late correction that does not reach a derived record | `LIFE002` | When a record is superseded, every derivation that rests on it must stop being current. |
+| `CASE-LIFE-01` | A late correction that does not reach a derived record | `AUTH004`, `LIFE002`, `LIFE003`, `LIFE008` | When a record is superseded, every derivation that rests on it must stop being current. See [the note below](#two-cases-that-also-show-a-version-conflict). |
 | `CASE-LIFE-02` | A newer packet exists but the old one still looks active | `LIFE003`, `LIFE004` | A packet that cites superseded records, or has a newer version, must not stay active. |
 | `CASE-LIFE-03` | A pending approval survives the invalidation of its basis | `AUTH007`, `LIFE005` | An approval cannot outlive the packet it relied on: when the basis is invalidated, the approval is revoked. The rejection that cited the revocation then cites a check that no longer fails. |
+
+#### Two cases that also show a version conflict
+
+`CASE-LIN-03` and `CASE-LIFE-01` each make an older version `current` again while its newer version is `current`. Two versions of one record that are current at the same time are a lifecycle conflict (`LIFE008`): nothing says which one stands, and the validator does not choose. Other findings follow from the conflict. A record that rests on a version of the conflicted record is reported (`LIFE002`), and so is an active packet that cites one (`LIFE003`). The replay of a receipt finds that the commit check would have blocked its attempt (`AUTH004`). Before v1.0.11 these two cases declared only the code they were written for, because a conflict between versions was not reported.
 
 ### Missingness
 

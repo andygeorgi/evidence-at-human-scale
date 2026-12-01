@@ -206,9 +206,16 @@ class WhatRestsOnADerivedRecordDoesNotRestOnAnInputThatCameLater(unittest.TestCa
         self.assertEqual((allow, sorted(codes)), (False, ["EVIDENCE_NOT_YET_ADMITTED", "EVIDENCE_TIME_UNKNOWN"]))
         self.assertTrue(any("PO-77231 v1" in m for m in messages) and any("GR-5521 v1" in m for m in messages))
 
-    def test_a_declared_input_that_does_not_exist_is_the_business_of_the_reference_check(self):
-        decision = self.hold_at("2026-11-23T10:03:00Z", rep("C02 M3W-0417 v1", PARENTS + "/1/version", "v9"))
-        self.assertEqual(decision.codes, [])
+    def test_a_declared_input_that_does_not_exist_blocks_the_attempt_and_the_reference_check_reports_it(self):
+        """v1.0.10 left the input out of what the record rests on, and the commit check allowed the attempt: the declaration is the business of the reference check only. A declared input that cannot be found is not left out
+        any more (invariant A, v1.0.11): the commit check blocks and names the input and the place that declares it, and the reference check reports the same declaration."""
+        mutation = rep("C02 M3W-0417 v1", PARENTS + "/1/version", "v9")
+        decision = self.hold_at("2026-11-23T10:03:00Z", mutation)
+        self.assertEqual((decision.allow, decision.codes), (False, ["EVIDENCE_UNRESOLVED"]))
+        for part in ("M3W-0417 v1", "v9", PARENTS + "/1"):
+            self.assertIn(part, decision.reasons[0].message)
+        reported = [(f.code, f.location) for f in semantics.check_references(model_with(mutation)) if f.file.endswith("c02-M3W-0417-v1.json")]
+        self.assertEqual(reported, [("REF001", PARENTS + "/1")])
 
 
 USABLE, NOT_CURRENT = (True, []), (False, ["EVIDENCE_NOT_CURRENT"])

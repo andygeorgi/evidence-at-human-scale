@@ -275,10 +275,14 @@ class TheRetrievalWasAttemptedBeforeItCompleted(unittest.TestCase):
         got = found(attempted("v2", "2026-11-23T09:52:00.000001Z"), *retrieval("v1", reference=("version", "v2")))
         self.assertEqual(got, sorted(entries("v1", "REF006") + entries("v2", "MISS001")))
 
-    def test_an_unrelated_retrieval_that_was_started_late_is_not_asked_to_be_a_completed_empty_result(self):
-        """Only the unit that a not_retrieved entry rests on is held to the order. The other units of the selection are not, whatever they say."""
+    def test_an_unrelated_retrieval_that_was_started_late_is_held_to_the_order_too_but_not_as_an_empty_result(self):
+        """v1.0.10 held only the unit that a not_retrieved entry rests on to the order, and said nothing of the others. Every unit of the census that says it completed has the same chronology now (attempted_at <=
+        completed_at <= the as-of time of its selection): a retrieval does not complete before it is attempted, whatever the unit is for. The finding is at the unit, and the unit that is behind a gap keeps its one finding at the gap."""
         other = next(i for i, u in enumerate(support.example_model().get("C03", "SEL-0417", "v1").data["retrieval"]) if u["retrieval_unit_id"] == "RETR-ERP-0417")
-        self.assertEqual(found(rep(SEL["v1"], "/retrieval/%d/attempted_at" % other, {"state": "known", "value": "2026-11-23T09:46:00Z"})), [])
+        late_start = rep(SEL["v1"], "/retrieval/%d/attempted_at" % other, {"state": "known", "value": "2026-11-23T09:46:00Z"})
+        in_order = found(rep(SEL["v1"], "/retrieval/%d/attempted_at" % other, {"state": "known", "value": "2026-11-23T08:46:00Z"}))
+        self.assertEqual(in_order, [], "a start before the completion is the order")
+        self.assertEqual(found(late_start), [("MISS001", "c03-SEL-0417-v1.json", "/retrieval/%d" % other)], "a start after the completion, at the unit, and nowhere else")
 
 
 if __name__ == "__main__":

@@ -271,6 +271,10 @@
       "title": "A supersession the older record does not acknowledge",
       "why": "If a newer version supersedes an older one, the older one must say so and name its replacement.",
       "expect": [
+        "AUTH004",
+        "LIFE002",
+        "LIFE003",
+        "LIFE008",
         "LIN003"
       ],
       "mutations": [
@@ -423,7 +427,10 @@
       "title": "A late correction that does not reach a derived record",
       "why": "When a record is superseded, every derivation that rests on it must stop being current.",
       "expect": [
-        "LIFE002"
+        "AUTH004",
+        "LIFE002",
+        "LIFE003",
+        "LIFE008"
       ],
       "mutations": [
         {

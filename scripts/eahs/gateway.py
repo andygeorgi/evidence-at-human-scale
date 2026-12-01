@@ -16,9 +16,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
-from typing import Collection, Dict, Iterable, List, Optional, Tuple
+from typing import Collection, Dict, Iterable, List, Optional, Tuple, Union
 
-from .model import Instance, Model, VersionOrderError, claims_of, is_later, ordered, payload_of, resolve_pointer
+from .model import Instance, Key, Model, VersionOrderError, ambiguous_versions, claims_of, is_later, ordered, payload_of, resolve_pointer, version_problems
 
 # The same shape as the schema's date-time pattern: a zone designator is required. ASCII digits only: \d would also match the digits of other scripts.
 _RFC3339 = re.compile(r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))", re.ASCII)
@@ -61,6 +61,21 @@ def ts(value: str) -> datetime:
     if parsed is None:
         raise ValueError("%r is not an RFC 3339 timestamp with a time zone" % (value,))
     return parsed
+
+
+def time_problem(value) -> Optional[str]:
+    """Why `value` is not a time that can be compared exactly, as words that finish the sentence "has a time that ...", or None when it is one.
+
+    A time that is valid except for digits beyond the sixth fractional digit cannot be compared exactly (it is never rounded): that is not the fault of a text that is not an RFC 3339 time with a zone, and the
+    two are told apart here so that every message says the one that is true.
+    """
+    if parse_time(value) is not None:
+        return None
+    match = _RFC3339.fullmatch(value) if isinstance(value, str) else None
+    if match is not None and (match.group(7) or "")[6:].strip("0"):
+        if parse_time(value[:match.start(7)] + match.group(7)[:6] + value[match.end(7):]) is not None:
+            return "cannot be compared exactly (it is finer than a microsecond: at most six fractional digits are read, and a finer time is never rounded)"
+    return "is not an RFC 3339 time with a zone"
 
 
 def same_instant(first, second) -> bool:
@@ -112,7 +127,7 @@ class LedgerEntry:
     grant_id: str
     accounting_scope: str
     units: str
-    quantity: float     # a number; infinity stands for an attempt whose amount could not be read, which counts without limit
+    quantity: Union[int, float, Fraction]   # a number, exact as stated: the amount of the proposal as written, or the exact sum of the structured effects (an integer when it is whole, otherwise a Fraction); infinity stands for an attempt whose amount could not be read, which counts without limit
     state: str          # consumed | reserved
     start: Optional[datetime]   # None: the attempt's time is unknown, so the entry counts in every window (the conservative reading)
     receipt: str = ""
@@ -137,14 +152,47 @@ def action_quantity(proposal: dict, units: str) -> Optional[float]:
     return 1.0
 
 
-def _exact(value) -> Fraction:
-    """A finite number as it was written: an integer exactly, any other number by its shortest decimal text, so that 0.1 and 0.2 add up to 0.3
-    and a number beyond the 53 bits of a double is not rounded."""
-    return Fraction(value) if isinstance(value, int) else Fraction(Decimal(repr(value)))
+def shortest_decimal(value: float) -> Decimal:
+    """A double read as the decimal text that wrote it (`repr`, its shortest text): 0.1 is one tenth, and not the 0.1000000000000000055... that the double holds.
+
+    This is the one place that reads a double so, for a decision (`exact_quantity`) as for the validator's comparison of the figures of a claim with the content it rests on. The strict reader holds every number it accepts
+    to this reading (it refuses a number that a double cannot print back as written), so no number of a record has been rounded on the way in.
+    """
+    return Decimal(repr(value))
+
+
+def exact_quantity(value) -> Fraction:
+    """A number as it was written, exactly: an integer, a `Fraction` or a `Decimal` as it is, any other number by its shortest decimal text (`shortest_decimal`), so that 0.1 and 0.2 add up to 0.3 and a number beyond the 53 bits of a double is not rounded.
+
+    This is the one place where a number that a decision depends on is read: the amount of a proposal, a limit, the quantity of a structured effect, a ledger quantity, the number of a rule, a limit on an age and the
+    figures that a response shares with a claim are all compared, added and shown through it, and nothing converts one of them to a double before the last decision. A double comes into a decision only as the text that
+    wrote it (`repr`), which the strict reader has already held to the number itself.
+    """
+    if isinstance(value, Fraction):
+        return value
+    if isinstance(value, Decimal):
+        return Fraction(value)
+    return Fraction(value) if isinstance(value, int) else Fraction(shortest_decimal(value))
+
+
+def ledger_number(value: Fraction):
+    """The quantity that a ledger holds for an exact sum: the integer when the sum is whole, and otherwise the exact fraction. Never a double."""
+    return int(value) if value.denominator == 1 else value
+
+
+def larger_quantity(first, second):
+    """The larger of two ledger quantities, compared exactly (`exact_quantity`), and the first when they are equal. A quantity without limit (infinity: an amount that could not be read) is the larger.
+
+    Python compares a double with a `Fraction` by the binary value of the double, so 0.1 would outrank 1/10 + 10**-20, which is larger as it was written: the comparison is made on the exact readings.
+    """
+    for unlimited in (first, second):
+        if isinstance(unlimited, float) and math.isinf(unlimited) and unlimited > 0:
+            return unlimited
+    return second if exact_quantity(second) > exact_quantity(first) else first
 
 
 def _plain(value: Optional[Fraction]):
-    """A sum as the plain number a reader expects: an integer when it is one, infinity when it was without limit (None)."""
+    """A sum as the plain number a reader expects: an integer when it is one, infinity when it was without limit (None). This is what a reservation shows (`counted_before`), and nothing is decided on it."""
     if value is None:
         return float("inf")
     if value.denominator == 1:
@@ -161,7 +209,7 @@ def _used(entries: List["LedgerEntry"]) -> Optional[Fraction]:
     for entry in entries:
         if isinstance(entry.quantity, float) and math.isinf(entry.quantity):
             return None
-        total += _exact(entry.quantity)
+        total += exact_quantity(entry.quantity)
     return total
 
 
@@ -171,7 +219,7 @@ def _over(used: Optional[Fraction], qty, cap) -> bool:
         return cap < 0
     if used is None:
         return True
-    return used + _exact(qty) > _exact(cap)
+    return used + exact_quantity(qty) > exact_quantity(cap)
 
 
 def _object(value) -> dict:
@@ -211,23 +259,111 @@ def availability_problem(record: Instance, at: datetime, moment: str = "the atte
     return None
 
 
-def declared_inputs(model: Model, record: Instance) -> List[Instance]:
-    """The records that `record` names as its parents, and theirs in turn: every input it rests on that exists in the set, nearest first and once each.
+@dataclass(frozen=True)
+class Unresolved:
+    """A parent that a record declares and that is not a record of the set.
 
-    A parent that does not exist is left out: the reference check reports it. A damaged list of parents names none.
+    `child` is the key of the record that declares it, `path` the place of the declaration inside that record, and `record_id` and `version` are what it declares, as written. A declaration that cannot be read
+    (an id that is not text, an item that is not an object, or no list of parents at all) names no record, and is unresolved all the same: it is never dropped from the traversal.
     """
+    child: Key
+    path: str
+    record_id: object
+    version: object
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """One declaration of a parent as it is written, and the record it names (None when no record of the set has that identity). `index` is its place in the list, and None for a list that cannot be read."""
+    owner: Key
+    index: Optional[int]
+    path: str
+    record_id: object
+    version: object
+    parent: Optional[Instance]
+
+
+@dataclass
+class Ancestry:
+    """What a record declares it rests on (`resolve_declared_ancestry`)."""
+    record: Instance
+    resolved: List[Instance]            # the records of the set that it rests on, at any depth: nearest first, by identity within one distance, and once each
+    unresolved: List[Unresolved]        # every declaration, at any depth, that names no record of the set
+    cyclic: bool                        # whether the record is among its own ancestors
+    declarations: List[Declaration]     # every declaration that was read, with the record it names
+
+
+def resolve_declared_ancestry(model: Model, record: Instance) -> Ancestry:
+    """What `record` declares it rests on: the parents it names, and theirs in turn, both the ones that resolve and the ones that do not.
+
+    This is the one place that reads the parents a record declares, and every consumer asks it: the commit check, the evidence that a precondition may read, and the lineage, reference and lifecycle checks of the validator.
+    A parent is resolved by its exact identity, a record id and a version, to a record of the set. The traversal goes level by level, nearest first, and the records of one level are taken in the order of their identities, so that
+    neither the order in which a record lists its parents nor the order in which the records were read decides anything. A parent that is not a record of the set stays in the answer, with the identity it declares and the place
+    that declares it: it is never dropped from the traversal. A declaration that cannot be read (a parent whose id is not text, a list of parents that is not a list or is missing) is an unresolved entry of its own, and
+    the parents that can be read beside it are followed all the same.
+
+    A parent that is the record itself (the record is among its own ancestors) is not unresolved: it is left out of `resolved`, `cyclic` says so, and the traversal goes no further through it.
+    """
+    resolved: List[Instance] = []
+    unresolved: List[Unresolved] = []
+    declarations: List[Declaration] = []
+    cyclic = False
     seen = {record.key}
-    found: List[Instance] = []
-    queue = [record]
-    while queue:
-        current = queue.pop(0)
-        for ref in _list(_object(current.data.get("lineage")).get("parent_references")):
-            parent = _record(model, ref)
-            if parent is not None and parent.key not in seen:
-                seen.add(parent.key)
-                found.append(parent)
-                queue.append(parent)
-    return found
+    level = [record]
+    while level:
+        found: Dict[Key, Instance] = {}
+        for owner in level:
+            lineage = owner.data.get("lineage")
+            listed = isinstance(lineage, dict) and "parent_references" in lineage
+            parents = lineage["parent_references"] if listed else None
+            if not isinstance(parents, list):
+                path = "/lineage/parent_references" if listed else "/lineage"
+                declarations.append(Declaration(owner.key, None, path, None, None, None))
+                unresolved.append(Unresolved(owner.key, path, None, None))
+                continue
+            for index, item in enumerate(parents):
+                ref = item if isinstance(item, dict) else {}
+                path = "/lineage/parent_references/%d" % index
+                parent = model.get("C02", ref.get("record_id"), ref.get("version"))
+                declarations.append(Declaration(owner.key, index, path, ref.get("record_id"), ref.get("version"), parent))
+                if parent is None:
+                    unresolved.append(Unresolved(owner.key, path, ref.get("record_id"), ref.get("version")))
+                elif parent.key == record.key:
+                    cyclic = True
+                elif parent.key not in seen:
+                    seen.add(parent.key)
+                    found[parent.key] = parent
+        level = sorted(found.values(), key=lambda r: (r.id, r.version))
+        resolved.extend(level)
+    return Ancestry(record, resolved, unresolved, cyclic, declarations)
+
+
+def declared_inputs(model: Model, record: Instance) -> List[Instance]:
+    """The records that `record` names as its parents, and theirs in turn: every input it rests on that exists in the set, nearest first and once each (`resolve_declared_ancestry`).
+
+    A parent that does not exist is not in this list: it is in `Ancestry.unresolved`, and `unresolved_input_problems` says so. A damaged list of parents names none that can be followed.
+    """
+    return list(resolve_declared_ancestry(model, record).resolved)
+
+
+def unresolved_input_problems(model: Model, record: Instance) -> List[Reason]:
+    """Why a record cannot be relied on because an input it declares is not a record of the set: one reason, EVIDENCE_UNRESOLVED, for each declaration that does not resolve, at any depth.
+
+    A record that rests on an input that cannot be found rests on something that nothing can show to have been available or current, so it is not relied on. Each reason names the input as it is declared and the
+    place that declares it, so that it can be corrected where it is written.
+    """
+    label = "%s %s" % (record.id, record.version)
+    out: List[Reason] = []
+    for gone in resolve_declared_ancestry(model, record).unresolved:
+        where = "%s %s at %s" % (gone.child[1], gone.child[2], gone.path)
+        at_an_item = gone.path.rsplit("/", 1)[-1].isdigit()   # a declaration in the list, and not the list as a whole
+        if isinstance(gone.record_id, str) and isinstance(gone.version, str):
+            out.append(Reason("EVIDENCE_UNRESOLVED", "%s is derived from an input that does not exist: %s %s (declared by %s)" % (label, gone.record_id, gone.version, where)))
+        elif not at_an_item:
+            out.append(Reason("EVIDENCE_UNRESOLVED", "%s cannot be shown to rest on what it declares: the list of parents of %s %s is missing or is not a list (at %s)" % (label, gone.child[1], gone.child[2], gone.path)))
+        else:
+            out.append(Reason("EVIDENCE_UNRESOLVED", "%s is derived from an input that cannot be read as a record identity, a record id and a version that are both text (declared by %s)" % (label, where)))
+    return out
 
 
 def input_availability_problems(model: Model, record: Instance, at: datetime, moment: str = "the attempt") -> List[Reason]:
@@ -270,9 +406,113 @@ def is_current_at(record: Instance, at: datetime) -> bool:
     return lifecycle_problem(record, at) is None
 
 
+#: The instant at which a record is judged "as the records now stand" when none of its versions states a time that can be read. When some do, it is the latest of them (`effective_c02_version`): a time that a UTC date cannot
+#: hold, such as 9999-12-31T23:59:59-23:59, lies after any date that could be named here.
+HORIZON = datetime.max.replace(tzinfo=timezone.utc)
+
+
+@dataclass(frozen=True)
+class EffectiveVersion:
+    """Which version of a C02 record stands at an instant (`effective_c02_version`).
+
+    `status` is NONE (no version is in force), ONE, CONFLICT (two or more are in force together) or UNORDERED (the versions cannot be put in order). `versions` are the version in force (ONE), the versions in force
+    together (CONFLICT) or the versions that exist, or may exist (UNORDERED), in the order of their numbers and then of their names. `unreadable` are the versions whose time cannot be compared exactly and whose
+    standing could change the answer: the answer then stands only if they are shown not to be in force.
+    """
+    status: str
+    versions: Tuple[str, ...]
+    unreadable: Tuple[str, ...]
+
+
+def _fact(problem: Optional[Reason], false_code: str) -> Optional[bool]:
+    """What a problem says about a fact: True when there is none, False when it is `false_code`, and None when it is a time that cannot be read."""
+    if problem is None:
+        return True
+    return False if problem.code == false_code else None
+
+
+def effective_c02_version(model: Model, record_id: str, at: Optional[datetime] = None) -> EffectiveVersion:
+    """Which version of the C02 record `record_id` is in force at `at` (None: as the records now stand, which is at the latest time that its versions state and that can be read, `c02_change_times`: nothing changes
+    after it), as exactly one answer.
+
+    A version is in force when it had been admitted and ingested by `at` (`availability_problem`) and its lifecycle allowed use then (`lifecycle_problem`): these two are the rules of every other check, and nothing here
+    restates them. A fact that rests on a time that cannot be compared exactly is not established, and a version whose standing is not established is neither in force nor ruled out.
+
+    The answer is CONFLICT when two or more versions are in force, whatever their names: nothing says which one stands, no supersession is invented, and nothing chooses the highest version, the last file or the last
+    record read. Otherwise it is UNORDERED when the versions that exist, or may exist because a time that decides it cannot be read, cannot be put in order (`model.version_problems`: two names share a place, or one has
+    none), and ONE or NONE as one version or none is in force. The answer reads only what had been admitted, ingested and what had taken effect by `at`, so a decision made before a conflict is judged as it was.
+
+    `unreadable` names the versions that could change the answer: every version whose standing is not established and, for UNORDERED, where the versions that certainly exist can be put in order, each version of unknown
+    existence that takes part in the ambiguity (a name with no number is a partner of every other name, and two names that share a place are ambiguous together, though neither is alone). Where the versions that
+    certainly exist cannot be put in order already, a version that is known not to be in force changes nothing, and it is not named.
+    """
+    if at is None:
+        stated = c02_change_times(model, record_id)
+        at = stated[-1] if stated else HORIZON
+    versions = model.versions("C02", record_id)
+    names = [v.version for v in versions]
+    exists = {v.version: _fact(availability_problem(v, at), "EVIDENCE_NOT_YET_ADMITTED") for v in versions}
+    allowed = {v.version: _fact(lifecycle_problem(v, at), "EVIDENCE_NOT_CURRENT") for v in versions}
+
+    def standing(name: str) -> Optional[bool]:
+        if exists[name] is False or allowed[name] is False:
+            return False
+        return None if exists[name] is None or allowed[name] is None else True
+
+    in_force = [n for n in names if standing(n) is True]
+    unreadable = [n for n in names if standing(n) is None]
+    possible = [n for n in names if exists[n] is not False]
+    if len(in_force) >= 2:
+        return EffectiveVersion("CONFLICT", tuple(in_force), tuple(unreadable))
+    if version_problems(possible):
+        if not version_problems([n for n in names if exists[n] is True]):
+            partners = set(ambiguous_versions(possible))
+            unreadable = [n for n in names if standing(n) is None or (exists[n] is None and n in partners)]
+        return EffectiveVersion("UNORDERED", tuple(possible), tuple(unreadable))
+    return EffectiveVersion("ONE" if in_force else "NONE", tuple(in_force), tuple(unreadable))
+
+
+def c02_change_times(model: Model, record_id: str) -> List[datetime]:
+    """Every instant at which the answer of `effective_c02_version` for this record can change, earliest first: the times, of those that can be read, at which a version of it was admitted, ingested or took its lifecycle state.
+
+    These are the times that `availability_problem` and `lifecycle_problem` read, and each of them is a boundary at which a fact changes and equality counts, so the answer is the same from one of them up to the next. A check
+    that asks whether a conflict ever held asks the canonical function at each of them, and decides nothing of its own.
+    """
+    times = set()
+    for version in model.versions("C02", record_id):
+        data = version.data
+        for stamp in (_object(data.get("producer_admission")).get("admission_time"), _object(data.get("times")).get("ingestion"), _object(data.get("lifecycle")).get("effective_time")):
+            moment = parse_time(stamp)
+            if moment is not None:
+                times.add(moment)
+    return sorted(times)
+
+
+def _version_problems(model: Model, record: Instance, at: datetime) -> List[Reason]:
+    """Why a version that was available, and whose own lifecycle allowed use, cannot be relied on at `at` because of the other versions of its record (`effective_c02_version`).
+
+    EVIDENCE_NOT_CURRENT when the versions of the record are in conflict, or cannot be put in order, and this version is among those listed: nothing says which version stands. EVIDENCE_TIME_UNKNOWN when another version
+    has a time that cannot be compared exactly and cannot be ruled out. A version that is the only one in force, with no version that could be, has no problem.
+    """
+    answer = effective_c02_version(model, record.id, at)
+    label = "%s %s" % (record.id, record.version)
+    out: List[Reason] = []
+    if answer.status == "CONFLICT" and record.version in answer.versions:
+        others = ", ".join(v for v in answer.versions if v != record.version)
+        out.append(Reason("EVIDENCE_NOT_CURRENT", "%s is in force at the attempt together with %s of %s: two versions that are current at the same time are a lifecycle conflict, and nothing says which one stands" % (label, others, record.id)))
+    elif answer.status == "UNORDERED" and record.version in answer.versions:
+        why = "; ".join("%s %s" % problem for problem in version_problems(answer.versions))
+        out.append(Reason("EVIDENCE_NOT_CURRENT", "the versions of %s that exist at the attempt (%s) cannot be put in order, so it cannot be said which one stands: %s" % (record.id, ", ".join(answer.versions), why)))
+    if answer.unreadable:
+        which = "version %s of %s" % (answer.unreadable[0], record.id) if len(answer.unreadable) == 1 else "each of the versions %s of %s" % (", ".join(answer.unreadable), record.id)
+        out.append(Reason("EVIDENCE_TIME_UNKNOWN", "a time of %s (its admission, its ingestion or its lifecycle) is missing or cannot be compared exactly, so it cannot be ruled out that it is in force beside %s at the attempt" % (which, label)))
+    return out
+
+
 def input_lifecycle_problems(model: Model, record: Instance, at: datetime, judged: Collection[tuple] = ()) -> List[Reason]:
     """Why a record that was available and current itself could not be relied on at `at`: it is derived from inputs that were not current. One reason for each declared input, at any depth, whose
-    lifecycle did not allow use at `at`, in the order of their identities, so that the order in which a record lists its parents decides nothing. None when every input it rests on was current.
+    lifecycle did not allow use at `at`, or whose versions cannot be relied on together (`_version_problems`), in the order of their identities, so that the order in which a record lists its parents decides nothing.
+    None when every input it rests on was current.
 
     A derived record is built from its parents, so it cannot be relied on while a parent it declares is not current: the record and its parents each have a lifecycle of their own, and an input that has been
     replaced leaves the record that rests on it current until the record itself is replaced. Only declared inputs are followed, and only as they stand at `at`: a record that names no parent (an original,
@@ -281,21 +521,62 @@ def input_lifecycle_problems(model: Model, record: Instance, at: datetime, judge
     """
     out: List[Reason] = []
     for parent in sorted(declared_inputs(model, record), key=lambda r: (r.id, r.version)):
-        problem = None if parent.key in judged else lifecycle_problem(parent, at)
-        if problem is not None:
+        if parent.key in judged:
+            continue
+        own = lifecycle_problem(parent, at)
+        for problem in [own] if own is not None else _version_problems(model, parent, at):
             out.append(Reason(problem.code, "%s %s is derived from an input that was not current: %s" % (record.id, record.version, problem.message)))
     return out
 
 
+def availability_standing(model: Model, record: Instance, at: datetime, moment: str = "the attempt") -> List[Reason]:
+    """Why a record cannot be relied on at `at` because it, or an input it declares, was not there to rely on: the first step that finds a problem, and only that step.
+
+    (1a) The record itself had been admitted and ingested by then. (1b) Every input it declares, at any depth, is a record of the set (`unresolved_input_problems`) and had been admitted and ingested by then
+    (`input_availability_problems`). A record that was not available is refused for that alone, and not again for what is wrong with its inputs. The lifecycle is `lifecycle_standing`.
+    """
+    own = availability_problem(record, at, moment)
+    if own is not None:
+        return [own]
+    return unresolved_input_problems(model, record) + input_availability_problems(model, record, at, moment)
+
+
+def lifecycle_standing(model: Model, record: Instance, at: datetime, judged: Collection[tuple] = ()) -> List[Reason]:
+    """Why a record that was available cannot be relied on at `at` because of its lifecycle, or that of an input it declares: the first step that finds a problem, and only that step.
+
+    (2) The record's own lifecycle and, where that allows use, the versions of its record taken together (`_version_problems`). (3) The same for each input it declares, at any depth (`input_lifecycle_problems`).
+    """
+    own = lifecycle_problem(record, at)
+    if own is not None:
+        return [own]
+    return _version_problems(model, record, at) or input_lifecycle_problems(model, record, at, judged)
+
+
 def usable_at(record: Instance, at: datetime, model: Optional[Model] = None) -> bool:
-    """A record can support a precondition at `at` only if it had been admitted and was still current. Given the `model`, a derived record also needs each input it declares to have been available and current."""
-    if availability_problem(record, at) is not None or lifecycle_problem(record, at) is not None:
-        return False
-    return model is None or not (input_availability_problems(model, record, at) or input_lifecycle_problems(model, record, at))
+    """A record can support a precondition at `at` only if it had been admitted and was still current. Given the `model`, it also needs every input it declares to exist and to have been available and current, and the
+    versions of the record, and of each input, to be relied on together: the same judgement that the commit check makes of the evidence it cites (`availability_standing`, `lifecycle_standing`)."""
+    if model is None:
+        return availability_problem(record, at) is None and lifecycle_problem(record, at) is None
+    return not (availability_standing(model, record, at) or lifecycle_standing(model, record, at))
 
 
-def freshness_max_age(model: Model, record: dict) -> Optional[float]:
-    """The longest age, in hours, that the record's freshness policy allows; None when the policy that applies to the record is not one of freshness.
+def hours_limit(value) -> Optional[Fraction]:
+    """A limit in hours, exactly as it was written, or None when it is not a limit that an age can be compared with: a real number (not true or false), finite and not negative.
+
+    This is the one place that reads a limit on an age: the freshness policy of a record (`freshness_max_age`), the rule of a precondition on fresh evidence and the registry, which is held to the same test when it is
+    read (`model._hours`). The limit is made exact here, and an age is a whole number of microseconds (`age_hours`), so a double never stands between the two: a limit that is a hair under an age is under it.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        readable = math.isfinite(value) and value >= 0
+    except OverflowError:   # a whole number that no double holds
+        return None
+    return exact_quantity(value) if readable else None
+
+
+def freshness_max_age(model: Model, record: dict) -> Optional[Fraction]:
+    """The longest age, in hours, that the record's freshness policy allows, exactly as the policy states it (`hours_limit`); None when the policy that applies to the record is not one of freshness.
 
     Raises ValueError when the record cannot be shown to be fresh: it names no freshness policy (C02 requires one), the policy it
     names is not in the registry, or the policy states no limit that can be read. None of that is the same as no limit.
@@ -312,12 +593,8 @@ def freshness_max_age(model: Model, record: dict) -> Optional[float]:
         raise ValueError("the policy %s %s states no kind (its 'type' is missing or is not text), so it cannot be told whether it limits the age of a record" % (policy_id, version))
     if kind != "freshness":
         return None
-    value = policy.get("max_age_hours")
-    try:
-        limit = None if isinstance(value, bool) or not isinstance(value, (int, float)) else float(value)
-    except OverflowError:
-        limit = None
-    if limit is None or limit != limit or limit < 0 or limit == float("inf"):
+    limit = hours_limit(policy.get("max_age_hours"))
+    if limit is None:
         raise ValueError("freshness policy %s %s states no limit in hours that can be read" % (policy_id, version))
     return limit
 
@@ -328,15 +605,17 @@ def event_time(record: dict) -> Optional[datetime]:
     return parse_time(event.get("value")) if event.get("state") == "known" else None
 
 
-def age_hours(record: dict, at: datetime) -> Optional[float]:
-    """Hours between the record's business event time and `at`, or None if the event time is not known or lies after `at`.
+def age_hours(record: dict, at: datetime) -> Optional[Fraction]:
+    """Hours between the record's business event time and `at`, exactly, or None if the event time is not known or lies after `at`.
 
-    An event that has not happened by `at` gives no age: a negative age would read as fresher than fresh.
+    The age is a whole number of microseconds over the microseconds of an hour, so it is compared with a limit (`hours_limit`) without a double in between. An event that has not happened by `at` gives no age:
+    a negative age would read as fresher than fresh.
     """
     occurred = event_time(record)
     if occurred is None or occurred > at:
         return None
-    return (at - occurred).total_seconds() / 3600.0
+    elapsed = at - occurred
+    return Fraction((elapsed.days * 86400 + elapsed.seconds) * 10 ** 6 + elapsed.microseconds, 3600 * 10 ** 6)
 
 
 def evidence_refs(proposal: dict, grant: dict) -> List[dict]:
@@ -426,20 +705,21 @@ def _window(limit: dict) -> Optional[Tuple[datetime, datetime]]:
 
 def _equal(held, wanted) -> bool:
     """Whether a value read from the target or from a record is the value a rule wants. true and false are not the numbers 1 and 0, at any depth
-    (a value that is an object or a list is compared member by member)."""
+    (a value that is an object or a list is compared member by member). Numbers are compared as they were written (`exact_quantity`): 18400 and 18400.0 are one number, and 1e23 is the number 10**23, which a double
+    only comes near."""
     if isinstance(held, bool) or isinstance(wanted, bool):
         return held is wanted
     if isinstance(held, dict) and isinstance(wanted, dict):
         return held.keys() == wanted.keys() and all(_equal(held[key], wanted[key]) for key in held)
     if isinstance(held, list) and isinstance(wanted, list):
         return len(held) == len(wanted) and all(_equal(a, b) for a, b in zip(held, wanted))
+    if _is_quantity(held) and _is_quantity(wanted) and not any(isinstance(x, float) and not math.isfinite(x) for x in (held, wanted)):
+        return exact_quantity(held) == exact_quantity(wanted)
     return held == wanted
 
 
 def same_value(first, second) -> bool:
     """Whether two values read from the records are the same. Numbers are compared exactly as written (18400 and 18400.0 are one number), true and false are not the numbers 1 and 0, and objects and lists are compared member by member."""
-    if _is_quantity(first) and _is_quantity(second) and not any(isinstance(x, float) and not math.isfinite(x) for x in (first, second)):
-        return _exact(first) == _exact(second)
     return _equal(first, second)
 
 
@@ -460,7 +740,9 @@ def _evidence_precondition(model: Model, refs: List[dict], at: datetime, rule: d
             except (KeyError, IndexError, TypeError, ValueError):
                 return False
     else:
-        limit = float(rule["max_age_hours"])
+        limit = hours_limit(rule["max_age_hours"])
+        if limit is None:
+            raise ValueError("the rule states no limit in hours that can be read")
 
         def satisfies(rec: Instance) -> bool:
             age = age_hours(rec.data, at)
@@ -552,16 +834,11 @@ def evaluate_commit(model: Model, proposal: Instance, grant: Instance, at: datet
         if rec is None:
             reasons.append(Reason("EVIDENCE_UNRESOLVED", "evidence %s %s does not exist" % (ref.get("record_id"), ref.get("version"))))
             continue
-        unavailable = availability_problem(rec, at)
-        unavailable = [unavailable] if unavailable is not None else input_availability_problems(model, rec, at)
+        unavailable = availability_standing(model, rec, at)
         if unavailable:
             reasons.extend(unavailable)
             continue
-        stale_or_gone = lifecycle_problem(rec, at)
-        if stale_or_gone is not None:
-            reasons.append(stale_or_gone)
-        else:
-            reasons.extend(input_lifecycle_problems(model, rec, at, cited))
+        reasons.extend(lifecycle_standing(model, rec, at, cited))
         try:
             limit = freshness_max_age(model, rec.data)
         except ValueError as exc:
@@ -668,8 +945,8 @@ def evaluate_commit(model: Model, proposal: Instance, grant: Instance, at: datet
 
 
 def _is_quantity(value) -> bool:
-    """A quantity a limit can state: a number that is not true or false and not NaN."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+    """A quantity a limit can state or a ledger can hold: a number (an exact fraction included) that is not true or false and not NaN."""
+    return isinstance(value, (int, float, Fraction)) and not isinstance(value, bool) and value == value
 
 
 def _start_readable(entry: "LedgerEntry") -> bool:
@@ -678,12 +955,12 @@ def _start_readable(entry: "LedgerEntry") -> bool:
 
 
 def _fmt(x) -> str:
-    """A number as the check compared it (as written, see `_exact`): an integer in full, any other with two decimals, worked out on the exact value and not on the
+    """A number as the check compared it (as written, see `exact_quantity`): an integer in full, any other with two decimals, worked out on the exact value and not on the
     nearest double of it (a double cannot hold the second decimal of 100000000000000.1). A sum that is a `Fraction` is shown the same way."""
     try:
         if isinstance(x, float) and not math.isfinite(x):
             return str(x)
-        exact = x if isinstance(x, Fraction) else _exact(x)
+        exact = exact_quantity(x)
         if exact.denominator == 1:
             return str(int(exact))
         cents = round(exact * 100)
@@ -847,14 +1124,14 @@ def _known_effects(versions: List[Instance], before: datetime, units: str) -> Op
                 return None
             name = effect.get("effect_id")
             key = name if isinstance(name, str) and name else (rec.version, index)
-            exact = _exact(quantity)
+            exact = exact_quantity(quantity)
             largest[key] = max(largest.get(key, exact), exact)
     return sum(largest.values(), Fraction(0))
 
 
 def _one_attempt(first: LedgerEntry, second: LedgerEntry) -> LedgerEntry:
-    """One entry for two descriptions of one attempt: the larger quantity, reserved if either holds it so, from the earlier start (unknown if either is), under the smaller receipt id."""
-    return LedgerEntry(first.grant_id, first.accounting_scope, first.units, max(first.quantity, second.quantity),
+    """One entry for two descriptions of one attempt: the larger quantity (compared exactly, `larger_quantity`), reserved if either holds it so, from the earlier start (unknown if either is), under the smaller receipt id."""
+    return LedgerEntry(first.grant_id, first.accounting_scope, first.units, larger_quantity(first.quantity, second.quantity),
                        "reserved" if "reserved" in (first.state, second.state) else first.state,
                        None if first.start is None or second.start is None else min(first.start, second.start),
                        min(first.receipt, second.receipt))
@@ -921,8 +1198,8 @@ def ledger_from_receipts(model: Model, before: datetime, exclude_receipt_id: str
                 nominal, effects = action_quantity(proposal.data, limit["units"]), _known_effects(available, before, limit["units"])
                 if nominal is None or effects is None:
                     quantity = float("inf")
-                elif effects > _exact(nominal):
-                    quantity = _plain(effects)
+                elif effects > exact_quantity(nominal):
+                    quantity = ledger_number(effects)
                 else:
                     quantity = nominal
                 entry = LedgerEntry(grant.id, scope, limit["units"], quantity, held, submitted, rec.id)

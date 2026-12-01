@@ -44,7 +44,7 @@ The raw second-pallet receipt is in the [source records example](../01-source-re
 
 ## What happened
 
-The files show end-of-day snapshots, so a state that was later replaced is not in them. The registry's `review_log` keeps the two reviews, and the checks use it: an exact approval must come after the Decision Owner's review of the packet it rests on (`ROLE004`).
+The files show end-of-day snapshots, so a state that was later replaced is not in them. The registry's `review_log` keeps the two reviews, and the checks use it: an exact approval must be issued at or after the Decision Owner's review of the packet it rests on, and that review must be made at or after the packet's as-of time (`ROLE004`).
 
 | Time | Event |
 |---|---|
@@ -82,10 +82,11 @@ The corrected receipt makes the release legitimate, and approval A is still refu
 | Code | Rule | Case that breaks it |
 |---|---|---|
 | `LIFE001` | A superseded record names a later version of itself as its replacement | (checked on the whole set) |
-| `LIFE002` | A record derived from a non-current record is not current | `CASE-LIFE-01` |
-| `LIFE003` / `LIFE004` | An active packet rests only on current records (in a claim, an inference, a conflict or behind a gap) and has no later version, whether or not that version lists it as a prior version | `CASE-LIFE-02` |
+| `LIFE002` | A record derived from a non-current record, or from a version of a record whose versions are in force together, is not current | `CASE-LIFE-01` |
+| `LIFE003` / `LIFE004` | An active packet rests only on current records (in a claim, an inference, a conflict or behind a gap), not on a version of a record whose versions are in force together, and has no later version, whether or not that version lists it as a prior version | `CASE-LIFE-02` |
 | `LIFE005` | An approval whose packet is invalidated is revoked | `CASE-LIFE-03` (which also shows `AUTH007`: the rejection that cited the revocation cites a check that no longer fails) |
 | `LIFE007` | A prior version that a packet lists is an earlier version of that packet | (checked on the whole set) |
+| `LIFE008` | Two versions of one record are not current at the same time | `CASE-LIFE-01` and `CASE-LIN-03`, which make an older version current beside the newer one |
 | `LIN003` | A supersession is acknowledged by the older record | `CASE-LIN-03` |
 | `REF001` | References name exact versions that exist | `CASE-REF-01` |
 
