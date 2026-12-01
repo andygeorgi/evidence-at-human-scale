@@ -237,8 +237,8 @@ class AnOrdinaryFileInARawFolderIsNeverAContractInstance(Scratch):
                 self.fresh()
                 self.assertEqual(self.verdict(self.instances_after_writing(self.ORDINARY, content)), self.COUNTED)
 
-    def test_a_raw_folder_exempts_a_file_at_any_depth(self):
-        for name in ("raw/export-1.json", "01-source-records/raw/2026/11/export-2.json"):
+    def test_a_raw_folder_exempts_a_file_at_any_depth_and_in_any_case(self):
+        for name in ("raw/export-1.json", "01-source-records/raw/2026/11/export-2.json", "01-source-records/RAW/export-3.json"):
             with self.subTest(name):
                 self.fresh()
                 self.assertEqual(self.verdict(self.instances_after_writing(name, self.record())), self.COUNTED)

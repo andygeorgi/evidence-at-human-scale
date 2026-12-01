@@ -367,6 +367,14 @@ class AStaleLabelRestsOnAnEvaluationMadeNoLaterThanTheSnapshot(unittest.TestCase
         for finding in found:
             self.assertIn("cannot be compared exactly", finding.message)
 
+    def test_an_as_of_time_that_cannot_be_compared_exactly_adds_no_finding_of_its_own(self):
+        """Nothing can be shown to be later than it. The gap that the check of a not_retrieved entry would stop at (it needs the as-of time) is taken out of both, to reach the stale label."""
+        unreadable = "2026-11-23T10:00:00.1234567Z"
+        mutations = [change(SEL1, rep("/identity_scope/as_of", unreadable)), {"target": SEL1, "ops": [{"op": "remove", "path": "/conflicts_gaps/missingness/1"}]},
+                     {"target": PKT1, "ops": [{"op": "remove", "path": "/coverage_omissions_gaps/missingness/1"}]},
+                     change(SEL1, rep("/conflicts_gaps/missingness/5/freshness/evaluated_at", "2026-11-23T11:00:00Z")), change(PKT1, rep("/coverage_omissions_gaps/missingness/5/freshness/evaluated_at", "2026-11-23T11:00:00Z"))]
+        self.assertEqual(self.findings(*mutations), [])
+
 
 class ThePublicCommandHoldsTheStaleLabelToTheSnapshotToo(Scratch):
     """The same rule through `validate_examples.py`, on a temporary copy of the examples: the semantic stage passes when the label was evaluated at the as-of time and fails when it was evaluated later."""
