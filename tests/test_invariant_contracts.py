@@ -22,6 +22,14 @@ FLOW = {
 }
 
 
+def known_codes():
+    """Every code of the code base: the upper-case words that its scripts quote."""
+    known = set()
+    for path in sorted((Path(support.REPO) / "scripts").rglob("*.py")):
+        known |= set(re.findall(r'"([A-Z][A-Z0-9_]{2,})"', path.read_text(encoding="utf-8")))
+    return known
+
+
 class TheMatricesAreWellFormed(unittest.TestCase):
     def test_each_matrix_states_its_contract_and_has_rows_with_distinct_ids(self):
         for name in mx.NAMES:
@@ -320,9 +328,7 @@ class TheDeclaredDifferencesAreWellFormed(unittest.TestCase):
     def test_each_family_says_in_codes_which_findings_and_reasons_it_may_add_remove_or_reword(self):
         """`codes` is the machine-readable form of what a family allows: the codes of the findings of the command, and of the reasons of the commit check, that it may add, remove or re-word. Each code is named in the text of
         the family and is a code that the code base knows, so the list that a comparison applies is the list that is declared."""
-        known = set()
-        for path in sorted((Path(support.REPO) / "scripts").rglob("*.py")):
-            known |= set(re.findall(r'"([A-Z][A-Z0-9_]{2,})"', path.read_text(encoding="utf-8")))
+        known = known_codes()
         wildcards = []
         for family in self.load()["families"]:
             with self.subTest(family["id"]):
@@ -340,6 +346,30 @@ class TheDeclaredDifferencesAreWellFormed(unittest.TestCase):
                             self.assertIn(code, known, "%s is not a code of the code base" % code)
                             self.assertIn(code, text, "%s is not named in what %s allows" % (code, family["id"]))
         self.assertEqual(wildcards, [("MIN-06", "findings", "removed")], "only a document that the reader refuses leaves the findings of other stages unreported: one family lets any code go")
+
+    CUES = {"added": re.compile(r"\badded\b"), "removed": re.compile(r"\bremoved\b|\bgone\b"), "reworded": re.compile(r"re-?worded|\btext of\b|\bmessage text\b")}
+
+    def test_what_a_family_says_in_words_is_what_it_declares_in_codes(self):
+        """The items of `allowed` and `codes` are two statements of one list, and they agree on the mark as well as on the code. An item that says a mark (added, removed or re-worded) names only codes that its family
+        declares with that mark, so an item names codes that share its marks; and every code that `codes` declares with a mark is named in an item that says it. A mark that only the text, or only the table, makes is found."""
+        families = self.load()["families"]
+        anywhere = {code for family in families for section in family["codes"].values() for listed in section.values() for code in listed if code != "*"}
+        for family in families:
+            with self.subTest(family["id"]):
+                declared = {mark: set() for mark in self.CUES}
+                for section in ("findings", "reasons"):
+                    for mark, listed in family["codes"][section].items():
+                        declared[mark] |= set(listed)
+                said = {mark: set() for mark in self.CUES}
+                for item in family["allowed"]:
+                    named = {code for code in anywhere if re.search(r"\b%s\b" % code, item)}
+                    for mark, cue in self.CUES.items():
+                        if cue.search(item):
+                            said[mark] |= named
+                            if "*" not in declared[mark]:
+                                self.assertEqual(named - declared[mark], set(), "%s: an item says %s and names codes that `codes` does not declare as %s: %s" % (family["id"], mark, mark, item[:80]))
+                for mark in self.CUES:
+                    self.assertEqual(declared[mark] - said[mark] - {"*"}, set(), "%s: `codes` declares these as %s, and no item says so" % (family["id"], mark))
 
     def test_a_row_that_a_defect_changes_points_at_a_family_that_is_declared(self):
         ids = {family["id"] for family in self.load()["families"]}

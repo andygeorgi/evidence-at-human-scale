@@ -14,6 +14,7 @@ import copy
 import itertools
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -787,6 +788,67 @@ class NoNumberIsConvertedToADoubleToDecideAnything(unittest.TestCase):
                 with spying_on("shortest_decimal", gateway) as spy:
                     consumer(0.1)
                 self.assertEqual(spy.call_count, 1)
+
+
+class TheMessagesNameWhatTheExactComparisonDecided(unittest.TestCase):
+    """A message that names the records that disagree, the age of a record or the number of claims that a response states is worked out from the same exact values that decide the verdict: what the message names is
+    what the decision rests on."""
+
+    def reason(self, decision, code="PRECONDITION_FAILED"):
+        return next(reason.message for reason in decision.reasons if reason.code == code)
+
+    def test_the_clause_that_names_the_cited_records_that_disagree_lists_those_that_satisfy_the_rule_as_written(self):
+        """1e23 is the number 10**23, and a double that holds 1e23 is not: of the three records, the first and the third state the rule's number, and the second states another."""
+        rule = {"type": "evidence_payload_equals", "pointer": "/n", "equals": "1e23"}
+        records = [{"payload": {"n": "1e23"}}, {"payload": {"n": "int:99999999999999991611392"}}, {"payload": {"n": "int:100000000000000000000000"}}]
+        message = self.reason(fx.decide(fx.clause_scenario(rule, records).model()))
+        self.assertEqual(message, "PRE-CLAUSE is not satisfied: The rule is met. (the cited records disagree: satisfied by M3W-ANC v1, M3W-E2 v1, not by M3W-E1 v1)")
+
+    def test_a_rule_whose_pointer_has_a_malformed_escape_is_met_by_no_record_and_names_none(self):
+        records = [{"payload": {"sc~2re": '"PASS"'}}, {"payload": {"sc~2re": '"FAIL"'}}, {"payload": {"sc~2re": '"PASS"'}}]
+        decision = fx.decide(fx.clause_scenario({"type": "evidence_payload_equals", "pointer": "/sc~2re", "equals": '"PASS"'}, records).model())
+        self.assertEqual(fx.outcome(decision), ("BLOCK", ["PRECONDITION_FAILED"]))
+        self.assertEqual(self.reason(decision), "PRE-CLAUSE is not satisfied: The rule is met.")
+        everywhere = [{"payload": {"a/b": '"PASS"'}} for _ in range(3)]
+        self.assertEqual(fx.outcome(fx.decide(fx.clause_scenario({"type": "evidence_payload_equals", "pointer": "/a~1b", "equals": '"PASS"'}, everywhere).model())), ("ALLOW", []), "a well-formed escape resolves")
+
+    def test_the_records_of_the_target_that_disagree_are_named_by_the_values_that_stay_apart(self):
+        """The first two of the three records state one number written two ways, so they state one value; the third states a number that a double cannot tell from it."""
+        scenario = fx.equality_scenario("1e23", "7", via="target")
+
+        def add_the_others(raw):
+            for text in ("int:100000000000000000000000", "int:99999999999999991611392"):
+                entry = copy.deepcopy(fx.latest_target_state(raw))
+                entry["state"]["amount_units"] = fx.number(text)
+                raw["target_states"].append(entry)
+        scenario.registry_edit(add_the_others)
+        self.assertEqual(self.reason(fx.decide(scenario.model())), "PRE-AMOUNT is not satisfied: The number equals the number of the rule. "
+                                                                    "(the records of INV-2026-0417 at 2026-11-23T10:03:20Z disagree about 'amount_units': 1e+23 and 99999999999999991611392, so its state cannot be established)")
+
+    def test_the_age_that_a_message_shows_is_the_double_nearest_to_the_exact_age(self):
+        """Over 478 years old, the quotient of two doubles and the double nearest to the exact age can show another tenth of an hour; the exact age is the one that the verdict reads, and the message shows it."""
+        micro = 15117502500000001
+        exact = gateway.age_hours(fx.freshness_scenario("24", micro, "policy").model().get("C02", fx.MATCH_ID, "v1").data, fx.ATTEMPT_AT)
+        self.assertEqual(exact, Fraction(micro, 3600 * 10 ** 6))
+        shown = "%.1f" % float(exact)
+        self.assertNotEqual(shown, "%.1f" % (timedelta(microseconds=micro).total_seconds() / 3600.0), "premise: the two readings part ways here")
+        stale = [reason.message for reason in fx.decide(fx.freshness_scenario("24", micro, "policy").model()).reasons if reason.code == "EVIDENCE_STALE"]
+        self.assertEqual(stale, ["M3W-ANC v1 is %s h old; policy allows 24 h" % shown])
+        label = [finding.message for finding in semantics.check_missingness(fx.freshness_scenario("100000000", micro, "label").model()) if finding.code == "MISS003"]
+        self.assertTrue(label)
+        self.assertEqual(set(label), {"labeled stale, but the record is %s h old and policy allows 100000000 h" % shown})
+
+    def test_the_number_of_claims_that_a_response_states_counts_a_statement_only_if_it_keeps_a_figure_as_written(self):
+        from eahs.response import check_structural, render_response
+        model = support.example_model()
+        response = render_response(model, model.get("C04", "PKT-0417", "v1"))
+        claims = [s for s in response["statements"] if s["kind"] == "claim"]
+        for statement in claims[1:3]:
+            statement["text"] = re.sub(r"\d[\d,]*(?:\.\d+)?", lambda m: m.group(0).replace(",", "") + ("" if "." in m.group(0) else ".") + "000000000000000000001", statement["text"])
+        response["statements"] = [s for s in response["statements"] if s["kind"] != "claim"] + claims[:3]
+        found = [f for f in check_structural(model, response, "r.json") if f.code == "RESP004"]
+        self.assertEqual(len(found), 1)
+        self.assertIn("states 1 of the packet's 7 supported claims", found[0].message)
 
 
 class ReviewChronology(unittest.TestCase):

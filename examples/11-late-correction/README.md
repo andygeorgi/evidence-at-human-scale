@@ -44,7 +44,7 @@ The raw second-pallet receipt is in the [source records example](../01-source-re
 
 ## What happened
 
-The files show end-of-day snapshots, so a state that was later replaced is not in them. The registry's `review_log` keeps the two reviews, and the checks use it: an exact approval must come after the Decision Owner's review of the packet it rests on, and that review must come after the packet's as-of time (`ROLE004`).
+The files show end-of-day snapshots, so a state that was later replaced is not in them. The registry's `review_log` keeps the two reviews, and the checks use it: an exact approval must be issued at or after the Decision Owner's review of the packet it rests on, and that review must be made at or after the packet's as-of time (`ROLE004`).
 
 | Time | Event |
 |---|---|

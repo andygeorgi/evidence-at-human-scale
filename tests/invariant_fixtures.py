@@ -423,6 +423,55 @@ def equality_scenario(payload, equals, via="evidence"):
     return scenario
 
 
+def cite(scenario, record_id, version="v1"):
+    """The release and its approval cite one more record, `record_id` `version` (the reference to the derived record that they cite, copied)."""
+    def add(refs):
+        ref = copy.deepcopy(next(r for r in refs if r.get("record_id") == MATCH_ID))
+        ref["record_id"], ref["version"] = record_id, version
+        refs.append(ref)
+    scenario.edit(RELEASE, lambda d: add(d["action"]["evidence_references"]))
+    scenario.edit(APPROVAL, lambda d: add(d["scope_binding"]["evidence_constraints"]))
+    return scenario
+
+
+def value_of(text):
+    """A value for a payload or a rule: JSON text as the strict reader reads it, or `int:` digits held in memory (`number`)."""
+    from eahs.model import loads_strict
+    return number(text) if text.startswith(("int:", "py:")) else loads_strict(text)
+
+
+def clause_scenario(rule, records, condition="PRE-CLAUSE"):
+    """The corrected release with one more precondition on evidence, `rule` (its record prefix is M3W-), and the derived records `records` that the release and its approval cite, the first of them the record M3W-ANC
+    that the release cites already. The attempt is allowed but for that precondition: a record is a derived record, current and available, with nothing it rests on.
+
+    A record is {"payload": {key: JSON text, ...}, "age_us": microseconds}: the keys are set in the payload of the record (the value that a rule reads is under /value), and the event that the record describes is `age_us`
+    old at the attempt, under a policy that is far longer than any age here. A rule is the registry's: {"type": "evidence_payload_equals", "pointer": ..., "equals": JSON text} or {"type": "evidence_fresh",
+    "max_age_hours": JSON text}. The records are named M3W-ANC, M3W-E1, M3W-E2, ... in the order given, so that the records of the clause are listed in the order of those names.
+    """
+    scenario = release_scenario()
+    freshness_policy(scenario, 10 ** 9, LONG_POLICY)
+    names = [MATCH_ID] + ["M3W-E%d" % index for index in range(1, len(records))]
+    for name, spec in zip(names, records):
+        node(scenario, name, "v1", kind="derived")
+        if name != MATCH_ID:
+            cite(scenario, name)
+
+        def shape(data, spec=spec):
+            for key, text in spec.get("payload", {}).items():
+                data["content"]["payload"]["value"][key] = value_of(text)
+            if "age_us" in spec:
+                data["times"]["event"]["value"] = iso(at(-spec["age_us"]))
+                data["times"]["freshness"]["policy_reference"]["policy_id"] = LONG_POLICY
+        scenario.edit(("C02", name, "v1"), shape)
+    registry_rule = dict(rule, record_prefix="M3W-")
+    for key in ("equals", "max_age_hours"):
+        if key in registry_rule:
+            registry_rule[key] = value_of(registry_rule[key])
+    scenario.registry_edit(lambda raw: raw["preconditions"].__setitem__(condition, registry_rule))
+    scenario.edit(RELEASE, lambda d: d["action"]["preconditions"].append({"condition_id": condition, "condition": "The rule is met."}))
+    return scenario
+
+
 def ledger_entry(model, flow, name="PRIOR", at_text=None, grant_id=None):
     """The entry that the replay holds at the attempt of the flow for the attempt `name` under a grant (the flow's by default), in the first accounting scope of that grant and the unit of the flow, or None.
 
