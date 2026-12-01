@@ -640,7 +640,7 @@ class Quantities(unittest.TestCase):
                 scenario = fx.equality_scenario(first, equals, via="target")
 
                 def add_second(raw, second=second):
-                    entry = copy.deepcopy(raw["target_states"][1])
+                    entry = copy.deepcopy(fx.latest_target_state(raw))
                     entry["state"]["amount_units"] = fx.number(second)
                     raw["target_states"].append(entry)
                 scenario.registry_edit(add_second)
@@ -1169,6 +1169,7 @@ class NothingFollowsTheOrderOfASet(unittest.TestCase):
         answer = json.loads(self.answers[self.SEEDS[0]])
         self.assertEqual(answer["ambiguous"], ["v0001", "v001", "v01", "v1"])
         self.assertEqual([name for name, why in answer["problems"]], ["v0001", "v001", "v01", "v1"])
+        self.assertEqual(answer["unnumbered"], sorted(["v1", "v01", "v001", "v0001", "latest", "next", "draft", "final", "tip", "head"]), "a name with no number is a partner of every name, and they are listed in the order of the names")
 
     def test_the_records_in_conflict_are_in_the_order_of_their_identity(self):
         files = [name for code, name, location, message in self.found() if code == "LIFE008"]

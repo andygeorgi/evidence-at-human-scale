@@ -6,7 +6,8 @@ the next, and an answer that puts its items in order of their identity does not.
 * four records of which two versions are current together (one LIFE008 finding for each version, and the order of the records is the order of the findings);
 * a review log whose rows for the packet of the stored approval all fall outside the window of the approval, with four different reasons (ROLE004 names them all in one message);
 * two inferences of the stored packet that rest on the same three origins and do not say so (COR002 names the origins in one message);
-* four version names that share one place in the order (the names that take part in the ambiguity, and why).
+* four version names that share one place in the order (the names that take part in the ambiguity, and why);
+* ten version names of which six have no number (every name takes part in the ambiguity, in the order of the names).
 """
 import copy
 import json
@@ -52,7 +53,8 @@ def state():
 def main():
     found = [[f.code, os.path.basename(f.file), f.location, f.message] for f in semantics.run_all(state())]
     names = ["v1", "v01", "v001", "v0001"]
-    print(json.dumps({"findings": found, "ambiguous": ambiguous_versions(names), "problems": version_problems(names)}))
+    unnumbered = names + ["latest", "next", "draft", "final", "tip", "head"]
+    print(json.dumps({"findings": found, "ambiguous": ambiguous_versions(names), "problems": version_problems(names), "unnumbered": ambiguous_versions(unnumbered)}))
 
 
 if __name__ == "__main__":

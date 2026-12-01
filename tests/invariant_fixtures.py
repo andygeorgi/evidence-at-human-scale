@@ -397,6 +397,12 @@ def newer_grant(scenario, flow, cap, scope="tenant:calder-works/SECOND-SCOPE"):
     return key
 
 
+def latest_target_state(raw, at=ATTEMPT_AT):
+    """The entry of the registry's target states that is in force at `at` (the attempt by default): the one with the latest instant that is not after it, wherever the file lists it."""
+    stated = [entry for entry in raw["target_states"] if parse_time(entry["at"]) <= at]
+    return max(stated, key=lambda entry: parse_time(entry["at"]))
+
+
 def equality_scenario(payload, equals, via="evidence"):
     """The corrected release with one more precondition: a number of the evidence (`via="evidence"`, the payload of the derived record under /score) or of the target (`via="target"`, its latest state
     under amount_units) must equal a number of the rule. Numbers are read as the strict reader reads them, or as `int:` whole numbers held in memory."""
@@ -411,7 +417,7 @@ def equality_scenario(payload, equals, via="evidence"):
     def registry(raw):
         raw["preconditions"][condition] = rule
         if via == "target":
-            raw["target_states"][1]["state"]["amount_units"] = number(payload)
+            latest_target_state(raw)["state"]["amount_units"] = number(payload)
     scenario.registry_edit(registry)
     scenario.edit(RELEASE, lambda d: d["action"]["preconditions"].append({"condition_id": condition, "condition": "The number equals the number of the rule."}))
     return scenario

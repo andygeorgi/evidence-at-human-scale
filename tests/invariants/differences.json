@@ -7,7 +7,9 @@
     "Within a family, only the changes listed under 'allowed' are allowed. A change of another output on the same state is not.",
     "A change in the reasons of a gateway decision is allowed as the family states it, whether or not the decision itself changes: a state that is blocked already for an unrelated reason (a revoked grant, say) still gains or loses the reasons that the family adds or removes. The decision changes only as the consequence of the reasons that a family adds or removes, and never otherwise.",
     "The stored examples (the valid state) and the stored evaluations of the gateway satisfy none of the conditions: on them no difference is allowed, except the release metadata. Of the 37 evaluation cases, four differ, and none was foreseen when this list was first written: two were found when the tests of v1.0.10 were first run on the candidate, and two by the first comparison of the stored cases. CASE-LIN-03 and CASE-LIFE-01 each make an older version of a record current again while its newer version is current (the state of MAJ-04, listed there with the codes that change). CASE-COR-01 is in the state of MIN-04: its stored output named one wrapper twice. CASE-ROLE-03 is a review that came after the approval, and the text of ROLE004 now states the bounded rule (listed under MAJ-03). The other 33 cases allow no difference. Each of the four is a direct manifestation of a family below, and none of them changes a code that a case declares except the two of MAJ-04.",
-    "A difference of the exact value of a quantity is the only difference of a ledger entry that is allowed. The same value held as another type (a float, an integer, a Fraction) is not a difference: quantities are compared by their exact decimal text."
+    "A difference of the exact value of a quantity is the only difference of a ledger entry that is allowed. The same value held as another type (a float, an integer, a Fraction) is not a difference: quantities are compared by their exact decimal text.",
+    "A time that 'cannot be compared exactly' is a time that the checks do not read as an instant: a time with more than six meaningful fractional digits, a leap second (second 60) or the year 0000, all three of which the schema accepts as an RFC 3339 date-time with a zone, and, in a model that the schema refuses, a time without a zone or text that is not a time. Wherever a family says that a time cannot be compared exactly, it means this.",
+    "The stages of the command are the same code in both versions (validate_examples.py, cases.py, scenarios.py, status.py). They call the semantic checks, the commit check and the response check, and report what those give, so a stage differs only where a component that it calls differs: the replay of a receipt, the stored evaluations of the gateway stage and the evaluation cases of the cases stage are the derived families below. The status of a stage and the exit code of the command follow from its findings and from the prerequisites of the stages. They differ only where a stage has findings in one version and none in the other, or where a document that v1.0.11 refuses and v1.0.10 read (MIN-06) leaves the stages that need it NOT ASSESSED."
   ],
   "families": [
     {
@@ -20,9 +22,10 @@
       "allowed": [
         "reason EVIDENCE_UNRESOLVED added, with the message 'X vN is derived from an input that does not exist: P vM (declared by Y vK at /lineage/parent_references/I)'; the decision becomes BLOCK where no other reason blocked it before",
         "reason PRECONDITION_FAILED added only where the record that the commit check now refuses was the evidence that a precondition needed, so that the precondition no longer holds",
-        "the reasons of a later step for the same cited record removed where an input does not exist (the lifecycle of the record or of its other inputs, EVIDENCE_NOT_CURRENT or EVIDENCE_TIME_UNKNOWN, and the freshness reasons): the commit check says what is wrong at the first step that finds a problem",
+        "the reasons of a later step for the same cited record removed where an input does not exist: the lifecycle of the record or of its other inputs (EVIDENCE_NOT_CURRENT or EVIDENCE_TIME_UNKNOWN) and its freshness (EVIDENCE_STALE or EVIDENCE_TIME_UNKNOWN), because the commit check says what is wrong at the first step that finds a problem",
         "gateway.usable_at true -> false"
       ],
+      "codes": {"findings": {"added": [], "removed": [], "reworded": []}, "reasons": {"added": ["EVIDENCE_UNRESOLVED", "PRECONDITION_FAILED"], "removed": ["EVIDENCE_NOT_CURRENT", "EVIDENCE_STALE", "EVIDENCE_TIME_UNKNOWN"], "reworded": []}},
       "not_allowed": "The packet availability check (PKT007), the reference check (REF001) and every other finding of the validator are unchanged for a record whose parents all resolve, and PKT007 is unchanged for one that has an unresolved parent: a packet that rests on it is reported by REF001, as before. No finding of the lifecycle check (LIFE002, LIFE003, LIFE008) changes in this family.",
       "why": "A derived record is only as good as the inputs it declares. Dropping an input that cannot be found made the record look better supported than it is; a declared input that does not exist is a reason not to rely on the record, at commit as in the validator."
     },
@@ -34,6 +37,7 @@
       "old": "The message of LIFE002 names the first non-current ancestor that the walk of the ancestry reached, which depended on the order in which the record declares its parents.",
       "new": "The message names the first non-current ancestor by identity, so that the order of the declared parents decides nothing.",
       "allowed": ["the message text of LIFE002 only (code, file and location unchanged)"],
+      "codes": {"findings": {"added": [], "removed": [], "reworded": ["LIFE002"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The traversal is one function now, and its order is by identity."
     },
     {
@@ -45,7 +49,7 @@
       "new": "The ledger entry is the exact sum (an integer, or an exact fraction), the sums and the comparison with the limit are exact, and the commit check BLOCKs with CUMULATIVE_LIMIT exactly when the exact total is above the limit. A rule compares numbers as they are written. The age of a record and its limit are compared exactly, in the three places that judge them, and a record exactly as old as its limit allows is fresh. A response states a claim only by the claim's own number.",
       "allowed": [
         "ledger entry quantity: the exact value instead of the rounded one (compared by exact decimal text)",
-        "reason CUMULATIVE_LIMIT added, where the exact total is above the limit and the old rounded total was not; the decision becomes BLOCK where no other reason blocked it before; the message of that reason shows the exact amounts (rounded to cents, worked out on the exact value)",
+        "reason CUMULATIVE_LIMIT added, where the exact total is above the limit and the old rounded total was not; the decision becomes BLOCK where no other reason blocked it before; the message of that reason shows the exact amounts (rounded to cents, worked out on the exact value), and so does the message of a CUMULATIVE_LIMIT that both versions give, re-worded where the amounts it shows are not the same",
         "reason CUMULATIVE_LIMIT removed, where the old rounded total was above the limit and the exact total is not; the decision becomes ALLOW where no other reason blocks it",
         "reason PRECONDITION_FAILED removed for a rule that compares one number written two ways; the decision becomes ALLOW where no other reason blocks it",
         "reason PRECONDITION_FAILED added for a rule that compares two numbers that are one binary value and two numbers as written; the decision becomes BLOCK where no other reason blocked it before",
@@ -57,6 +61,7 @@
         "semantic AUTH010 and ACC006 added or removed, and the list of what the receipts disagree about changed in the message of ACC007, for two values that hold a number inside an object or a list written two ways, and an effect that the ledger counts or leaves out for such a pair of references (an effect is counted only if its references are those of its receipt): that number is compared by its written value, as a number beside one already was",
         "a statement of a response that counted as stating a claim only by a number that a double cannot tell from the claim's no longer counts, so that RESP004 (the response states fewer of the packet's supported claims than it must, or does not mention an item) may be added; it is never removed, because two quantities that are equal as written are equal as doubles"
       ],
+      "codes": {"findings": {"added": ["ACC006", "AUTH010", "MISS003", "RESP004"], "removed": ["ACC006", "AUTH010", "MISS003"], "reworded": ["ACC007"]}, "reasons": {"added": ["CUMULATIVE_LIMIT", "EVIDENCE_STALE", "PRECONDITION_FAILED"], "removed": ["CUMULATIVE_LIMIT", "EVIDENCE_STALE", "PRECONDITION_FAILED"], "reworded": ["CUMULATIVE_LIMIT"]}},
       "why": "An allow/block decision about an amount must not depend on the width of a floating-point number, in either direction. The increment was in the records, and it was lost between reading them and comparing them. A number is one number however it is written, and two numbers are not one because a double cannot tell them apart."
     },
     {
@@ -72,6 +77,7 @@
         "a row of the review log whose actor is not text names nobody, and every check of the log reads it as no review by a Decision Owner (the verdict for an approval, the list of who reviewed a packet, the check of the review that a packet states): the check goes on to the other rows and raises nothing, where v1.0.10 raised a TypeError in the list of who reviewed a packet for an actor that cannot be hashed (a list or an object); an actor that is not text and can be hashed (a number, a tuple, null) was already no review, and the findings are the same (ROLE004 for an approval without a qualifying review, ROLE003 for a review that a packet states and no row records)",
         "for a packet whose as-of time cannot be read, the real command reports ROLE004 in addition to INP002 (INP002 and the status of the stage, INPUT ERROR, are unchanged)"
       ],
+      "codes": {"findings": {"added": ["ROLE004"], "removed": [], "reworded": ["ROLE004"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "An approval rests on a review of the packet it approves. A review that came before the packet's snapshot reviewed something else.",
       "stored_states_that_satisfy_the_condition": [
         {"state": "evaluation case CASE-ROLE-03: the review of PKT-0417 v2 by the Decision Owner comes after the approval (the upper bound, which v1.0.10 also read)", "old": ["ROLE004"], "new": ["ROLE004"], "governing": "the message text of ROLE004 only: from 'no Decision Owner reviewed packet P at or before the approval (T)' to 'no Decision Owner review of packet P between its as-of time and the approval (T): ...; the review by A at R came after the approval was issued at T'"}
@@ -88,9 +94,10 @@
         "semantic LIFE008 added, one finding for each version that is in force together with another at some instant, naming the first instant that the times which can be read show it (the findings of the validator do not depend on any attempt)",
         "semantic LIFE002 and LIFE003 added for a current record or an active packet that rests on any version of a record whose versions are in conflict as the records now stand",
         "gateway reason EVIDENCE_NOT_CURRENT or EVIDENCE_TIME_UNKNOWN added, only for an attempt whose cited record or declared inputs include such a version; the decision becomes BLOCK where no other reason blocked it before",
-        "a reason of a later step for the same cited record removed where an earlier step now finds the problem: the lifecycle of the inputs of a record whose own versions are in conflict, cannot be put in order, or include a version whose time cannot be compared exactly is no longer said (the code set of the decision may then be unchanged, or differ, and the message of the reasons does)",
+        "a reason of a later step for the same cited record removed, or re-worded where both versions give the same code with another message, because an earlier step now finds the problem: the lifecycle of the inputs of a record whose own versions are in conflict, cannot be put in order, or include a version whose time cannot be compared exactly is no longer said (the code set of the decision may then be unchanged, or differ)",
         "reason PRECONDITION_FAILED added only where the record that the commit check now refuses was the evidence that a precondition needed, so that the precondition no longer holds"
       ],
+      "codes": {"findings": {"added": ["LIFE002", "LIFE003", "LIFE008"], "removed": [], "reworded": []}, "reasons": {"added": ["EVIDENCE_NOT_CURRENT", "EVIDENCE_TIME_UNKNOWN", "PRECONDITION_FAILED"], "removed": ["EVIDENCE_NOT_CURRENT", "EVIDENCE_TIME_UNKNOWN"], "reworded": ["EVIDENCE_NOT_CURRENT", "EVIDENCE_TIME_UNKNOWN"]}},
       "why": "A record id names one thing; at one instant it cannot have two current versions, and nothing may pick between them by file order or by the highest name. The conflict is reported, and evidence whose identity is in conflict is not relied on.",
       "not_allowed": "A LIFE002 or LIFE003 finding that v1.0.10 also reported (a record that is not current) keeps its message in every state, except as DERIVED-LIFE002-ORDER says. Where a current record or an active packet rests on both a record that is not current and a version of a record in conflict, the finding names the record that is not current, and the conflict is named only where none of them is not current.",
       "stored_states_that_satisfy_the_condition": [
@@ -106,16 +113,18 @@
       "old": "MISS005: the packet is said to leave the gap out, because the entries were compared as text.",
       "new": "No finding: the gap is carried. A gap that differs in anything but the spelling of an instant is still a missing gap.",
       "allowed": ["semantic MISS005 removed for such a packet"],
+      "codes": {"findings": {"added": [], "removed": ["MISS005"], "reworded": []}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "Two spellings of one instant are one time."
     },
     {
       "id": "MIN-02",
       "kind": "minor",
       "invariant": "A snapshot is complete as of its as-of time",
-      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly or is not stated (unknown); or states no time at which it was attempted that can be compared exactly (the attempt time is unknown or is not a time that can be compared exactly); or belongs to a selection whose as-of time cannot be compared exactly (a well-formed RFC 3339 time with a zone and more than six meaningful fractional digits).",
+      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly or is not stated (unknown); or states no time at which it was attempted that can be compared exactly (the attempt time is unknown or is not a time that can be compared exactly); or belongs to a selection whose as-of time cannot be compared exactly (more than six meaningful fractional digits, a leap second or the year 0000, which the schema accepts, or, in a model that the schema refuses, a time without a zone or text that is not a time).",
       "old": "No finding.",
       "new": "MISS001 at the unit (/retrieval/N): a retrieval does not complete before it is attempted, a snapshot as of one time does not contain a retrieval that completed after it, and a completed retrieval whose attempt or completion time cannot be compared exactly cannot be shown to have been attempted before it completed, or to have completed by the as-of time. Where the as-of time of the selection cannot be compared exactly, nothing can be shown to have completed by it, and each ordinary completed unit of the selection has a finding of its own that says so. The unit behind a not_retrieved gap keeps what it had: an as-of time that cannot be compared stops the check with input error INP002, as in v1.0.10.",
       "allowed": ["semantic MISS001 added at /retrieval/N of the selection, one for each of the following that holds for the unit: the as-of time of the selection cannot be compared exactly, the start time is unknown or cannot be compared exactly or is after the completion time, the completion time is after the as-of time; a unit whose completion time is unknown or cannot be compared exactly has that one finding and no other"],
+      "codes": {"findings": {"added": ["MISS001"], "removed": [], "reworded": []}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The census of a snapshot has the same chronology as the gaps that rest on it."
     },
     {
@@ -128,9 +137,10 @@
       "allowed": [
         "a precondition that reads such a pointer is not satisfied (PRECONDITION_FAILED)",
         "semantic REF003 added for a payload_location that does not resolve",
-        "semantic PKT001 and PKT005 findings of a supported claim that cites a payload by such a pointer, added or removed: the claim is compared only with the references that do resolve, as it is for every pointer that does not resolve (REF003 reports the pointer), so what the unresolved payload supported is no longer supported and what it contradicted is no longer contradicted",
+        "semantic PKT001 and PKT005 findings of a supported claim that cites a payload by such a pointer, added, removed or re-worded: the claim is compared only with the references that do resolve, as it is for every pointer that does not resolve (REF003 reports the pointer), so what the unresolved payload supported is no longer supported, what it contradicted is no longer contradicted, and the message of a finding that both versions give lists the references that the claim was compared with, without the one that does not resolve",
         "what follows from the reason PRECONDITION_FAILED for a receipt (DERIVED-REPLAY) and for a stored evaluation (DERIVED-STORED-EVALUATION)"
       ],
+      "codes": {"findings": {"added": ["PKT001", "PKT005", "REF003"], "removed": ["PKT001", "PKT005"], "reworded": ["PKT001", "PKT005"]}, "reasons": {"added": ["PRECONDITION_FAILED"], "removed": [], "reworded": []}},
       "why": "RFC 6901 defines '~0' and '~1' and nothing else after a tilde."
     },
     {
@@ -141,6 +151,7 @@
       "old": "The message names a wrapper twice or more.",
       "new": "The message names each wrapper once, in the order of identities.",
       "allowed": ["the message text of COR001 and COR002 only (code, file and location unchanged)"],
+      "codes": {"findings": {"added": [], "removed": [], "reworded": ["COR001", "COR002"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The message lists the records that wrap one source record; a record is listed once.",
       "stored_states_that_satisfy_the_condition": [
         {"state": "evaluation case CASE-COR-01: two inferences rest on the one wrapper GR-5521 v1", "old": ["COR002"], "new": ["COR002"], "governing": "the message text of COR002 only: 'wrapped by GR-5521 v1 and GR-5521 v1' (the defect itself) becomes 'GR-5521 v1'"}
@@ -153,7 +164,8 @@
       "state": "A registry review_log time that is well formed and finer than a microsecond.",
       "old": "The registry is refused as having a time that is not an RFC 3339 time with a zone.",
       "new": "The registry is refused as having a time finer than a microsecond, which cannot be compared exactly.",
-      "allowed": ["the message text of the input problem only (the registry is still refused)"],
+      "allowed": ["the message text of the input error ID000 only (the registry is still refused, the instances stage ends INPUT ERROR and the stages that need valid instances end NOT ASSESSED, as before)"],
+      "codes": {"findings": {"added": [], "removed": [], "reworded": ["ID000"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The old message named a fault the time does not have."
     },
     {
@@ -163,7 +175,11 @@
       "state": "A JSON document that holds a whole number n for which Decimal(repr(float(n))) != Decimal(n): a double that reads n does not print back the digits written (above 2**53, the whole numbers that are not the shortest text of their double, including a power of two such as 1152921504606846976).",
       "old": "Accepted as an int, so that other readers read another number.",
       "new": "Refused as input error ID000, like a fraction with more digits than a double keeps.",
-      "allowed": ["input error ID000 for such a document, naming the number"],
+      "allowed": [
+        "input error ID000 for such a document, naming the number",
+        "the instances stage ends INPUT ERROR and the stages that need valid instances end NOT ASSESSED, as for any document that the reader refuses, so that no finding of those stages is reported for the document: every finding that v1.0.10 reported about it, among them the findings and reasons that followed from the number it read (an amount, a limit or a quantity), is gone (any code of such a stage is 'removed' in codes)"
+      ],
+      "codes": {"findings": {"added": ["ID000"], "removed": ["*"], "reworded": []}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The documentation promised that the reader refuses a number that a double cannot keep; a whole number was an exception that nothing said."
     },
     {
@@ -177,6 +193,7 @@
         "semantic AUTH004, AUTH005 or AUTH007 added for that receipt, or removed for a receipt whose replayed attempt the commit check no longer blocks or no longer blocks for the same checks",
         "the text of an existing AUTH004, AUTH005 or AUTH007 finding only where the codes of the replayed decision differ: the findings list the codes of that decision (code, file and location unchanged)"
       ],
+      "codes": {"findings": {"added": ["AUTH004", "AUTH005", "AUTH007"], "removed": ["AUTH004", "AUTH005", "AUTH007"], "reworded": ["AUTH004", "AUTH005", "AUTH007"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The three checks of a receipt are one function of the receipt and of the replayed decision, and the function is the same in v1.0.10 and v1.0.11 (its source is unchanged). When the commit check changes for a state of a family above, so does the replay, and with it what the receipt is held to."
     },
     {
@@ -191,6 +208,7 @@
         "reason PRECONDITION_FAILED removed, where a record that failed the rule is no longer selected and the records that remain satisfy it (the attempt is then blocked for the record that is refused, by the reasons of MAJ-01 and MAJ-04)",
         "the text of an existing PRECONDITION_FAILED reason only: the clause that names the cited records that disagree ('satisfied by P, not by Q') lists the usable records only, and is not there where fewer than two records are selected"
       ],
+      "codes": {"findings": {"added": [], "removed": [], "reworded": []}, "reasons": {"added": ["PRECONDITION_FAILED"], "removed": ["PRECONDITION_FAILED"], "reworded": ["PRECONDITION_FAILED"]}},
       "why": "A rule reads only evidence that can be relied on. Evidence whose ancestry or versions cannot be relied on is refused where it is cited, and it is neither a witness for a rule nor one against it."
     },
     {
@@ -200,8 +218,20 @@
       "state": "A stored gateway evaluation (an entry of a gateway-scenarios.json file: a proposal, a grant, a time, and the decision and codes that it expects) for which the commit check gives, in v1.0.11, another decision or other codes than it gave in v1.0.10, because of a family above (MAJ-01, MAJ-02, MAJ-04, MIN-03 or DERIVED-EVIDENCE-ELIGIBILITY). The stored examples are in no such state: every stored evaluation gives the same decision and the same reasons.",
       "old": "The command's gateway stage found the stored expectation to hold.",
       "new": "The command's gateway stage reports GW001 for the entry: it expected one decision and one list of codes, and the check now gives another.",
-      "allowed": ["gateway-stage GW001 added for such an entry, or removed for an entry that v1.0.10 reported and whose expectation the commit check now meets (no other finding of the stage changes)"],
+      "allowed": ["gateway-stage GW001 added for such an entry, removed for an entry that v1.0.10 reported and whose expectation the commit check now meets, or re-worded for an entry that both versions report, where the decision or the codes that the check gives are not the same (the message states them); no other finding of the stage changes"],
+      "codes": {"findings": {"added": ["GW001"], "removed": ["GW001"], "reworded": ["GW001"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "The stage compares what an entry expects with what the commit check gives. When the check gives another answer for a reason that a family declares, the comparison says so. The comparison itself is the same in v1.0.10 and v1.0.11."
+    },
+    {
+      "id": "DERIVED-CASES",
+      "kind": "derived",
+      "invariant": "every family that changes a finding of the semantic checks",
+      "state": "An evaluation case (an entry of a cases.json file) whose mutated model, which is the example folder with the mutations of the case applied, is in the state of a family above, so that the semantic checks produce other codes for it than they produced in v1.0.10. The folder itself is in every case's model, so a state in the folder reaches every case; the mutation of a case can put its model in such a state too, as the four stored cases that change show (CASE-LIN-03, CASE-LIFE-01, CASE-COR-01 and CASE-ROLE-03). The mutation of CASE-LIN-03 and CASE-LIFE-01 puts the model in the state of MAJ-04 in every folder, and the two cases declare other codes in v1.0.11 than in v1.0.10 (rule 4). A CASE001 for either of them therefore differs wherever the case fails in a folder state: its message states the codes the case expects and the codes the checks produced, and both differ.",
+      "old": "The cases stage compared the codes that the semantic checks produced for the mutated model with the codes that the case declares, and reported CASE001 where they differ.",
+      "new": "The cases stage does the same with the codes that the semantic checks produce now, so it reports CASE001 for a different set of cases.",
+      "allowed": ["cases-stage CASE001 added for a case whose produced codes now differ from the codes it declares, removed for a case whose produced codes now are the codes it declares, or re-worded for a case that both versions report with other produced codes (the message lists the codes that the checks produced); the status of the stage follows"],
+      "codes": {"findings": {"added": ["CASE001"], "removed": ["CASE001"], "reworded": ["CASE001"]}, "reasons": {"added": [], "removed": [], "reworded": []}},
+      "why": "The stage runs the semantic checks on each mutated copy and compares the codes with the case. The stage is the same code in v1.0.10 and v1.0.11, so it differs only where the checks differ for the mutated copy."
     },
     {
       "id": "METADATA",
@@ -210,7 +240,8 @@
       "state": "Any output that states the version or the release date of the project.",
       "old": "1.0.10 and the date of that release",
       "new": "1.0.11 and the date of this one",
-      "allowed": ["the version string in the JSON output of the command, in CITATION.cff, in the README and in the release pages"],
+      "allowed": ["the version string in the JSON output of the command and in the banner of its text output, in CITATION.cff, in the README and in the release pages"],
+      "codes": {"findings": {"added": [], "removed": [], "reworded": []}, "reasons": {"added": [], "removed": [], "reworded": []}},
       "why": "This is a new release."
     }
   ]

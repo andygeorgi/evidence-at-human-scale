@@ -5,8 +5,10 @@ the checks. Here the two are held against each other, and the matrices against t
 the checks are not asked until it is put right.
 """
 import json
+import re
 import unittest
 from fractions import Fraction
+from pathlib import Path
 
 import support  # noqa: F401  (puts scripts/ on the path)
 
@@ -314,6 +316,30 @@ class TheDeclaredDifferencesAreWellFormed(unittest.TestCase):
     def test_the_four_material_defects_the_six_minor_ones_and_the_release_metadata_are_each_declared(self):
         ids = {family["id"] for family in self.load()["families"]}
         self.assertLessEqual({"MAJ-01", "MAJ-02", "MAJ-03", "MAJ-04", "MIN-01", "MIN-02", "MIN-03", "MIN-04", "MIN-05", "MIN-06", "METADATA"}, ids)
+
+    def test_each_family_says_in_codes_which_findings_and_reasons_it_may_add_remove_or_reword(self):
+        """`codes` is the machine-readable form of what a family allows: the codes of the findings of the command, and of the reasons of the commit check, that it may add, remove or re-word. Each code is named in the text of
+        the family and is a code that the code base knows, so the list that a comparison applies is the list that is declared."""
+        known = set()
+        for path in sorted((Path(support.REPO) / "scripts").rglob("*.py")):
+            known |= set(re.findall(r'"([A-Z][A-Z0-9_]{2,})"', path.read_text(encoding="utf-8")))
+        wildcards = []
+        for family in self.load()["families"]:
+            with self.subTest(family["id"]):
+                codes = family["codes"]
+                self.assertEqual(set(codes), {"findings", "reasons"})
+                text = " ".join(family["allowed"])
+                for section in ("findings", "reasons"):
+                    self.assertEqual(set(codes[section]), {"added", "removed", "reworded"})
+                    for kind, listed in codes[section].items():
+                        self.assertEqual(listed, sorted(set(listed)), "%s %s: sorted, each code once" % (section, kind))
+                        for code in listed:
+                            if code == "*":
+                                wildcards.append((family["id"], section, kind))
+                                continue
+                            self.assertIn(code, known, "%s is not a code of the code base" % code)
+                            self.assertIn(code, text, "%s is not named in what %s allows" % (code, family["id"]))
+        self.assertEqual(wildcards, [("MIN-06", "findings", "removed")], "only a document that the reader refuses leaves the findings of other stages unreported: one family lets any code go")
 
     def test_a_row_that_a_defect_changes_points_at_a_family_that_is_declared(self):
         ids = {family["id"] for family in self.load()["families"]}
