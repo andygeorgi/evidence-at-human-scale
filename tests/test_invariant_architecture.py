@@ -625,8 +625,8 @@ class Quantities(unittest.TestCase):
 
     def test_a_rule_compares_numbers_as_they_are_written(self):
         inf, nan = float("inf"), float("nan")
-        for first, second, expected in ((1e23, 10 ** 23, True), (10 ** 23, 1e23, True), (18400, 18400.0, True), (0.1, 0.1, True), (1e23, 10 ** 23 + 1, False), (True, 1, False), (1, True, False), (0, False, False),
-                                        ({"a": [1e23, 0.5]}, {"a": [10 ** 23, 0.5]}, True), ({"a": [1e23]}, {"a": [10 ** 23 + 1]}, False), ([1], [1, 1], False),
+        for first, second, expected in ((1e23, 10 ** 23, True), (10 ** 23, 1e23, True), (18400, 18400.0, True), (0.1, 0.1, True), (1e23, 10 ** 23 + 1, False), (1e23, 99999999999999991611392, False), (True, 1, False), (1, True, False), (0, False, False),
+                                        ({"a": [1e23, 0.5]}, {"a": [10 ** 23, 0.5]}, True), ({"a": [1e23]}, {"a": [10 ** 23 + 1]}, False), ({"a": [1e23]}, {"a": [99999999999999991611392]}, False), ([1], [1, 1], False),
                                         (inf, inf, True), (inf, -inf, False), (inf, 5, False), (5, inf, False), (inf, 10 ** 400, False), (nan, nan, False), (nan, 5, False), (5, nan, False), (nan, inf, False)):
             with self.subTest(first=first, second=second):
                 self.assertEqual(gateway.same_value(first, second), expected, "a number that is not finite is not read as a fraction: it is the same only as itself (and a number that is not a number is not even that)")

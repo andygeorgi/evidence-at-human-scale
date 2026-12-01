@@ -275,6 +275,34 @@ class MIN03AMalformedPointerEscapeDoesNotResolve(unittest.TestCase):
             with self.subTest(pointer):
                 self.assertEqual(bool(patch.pointer_problem(pointer)), self.tried(pointer) == "refused")
 
+    def test_a_claim_that_cites_a_payload_by_a_pointer_with_a_malformed_escape_is_compared_only_with_the_references_that_resolve(self):
+        """The claim is held to the payload that its pointer leads to. A pointer that does not resolve leads to none, and REF003 reports the pointer: nothing is compared with a payload that is not there. The same payload,
+        cited by a pointer that is well formed and names the same key, is compared as it always was."""
+        def findings(key, pointer):
+            scenario = fx.Scenario()
+            scenario.edit(("C02", "M3W-0417", "v1"), lambda d: d["content"]["payload"]["value"].__setitem__(key, {"result": "PASS", "quantity_received": 99}))
+            scenario.edit(PACKET, lambda d: d["supported_claims_references"][3]["supporting_references"][0].__setitem__("payload_location", pointer))
+            return [(f.code, f.location) for f in semantics.run_all(scenario.model()) if f.code in ("PKT001", "PKT005", "REF003")]
+        self.assertEqual(findings("x~2", "/value/x~2"), [("REF003", "/supported_claims_references/3/supporting_references/0")])
+        well_formed = findings("x~y", "/value/x~0y")
+        self.assertEqual({code for code, _ in well_formed}, {"PKT005"}, "a pointer that resolves is compared as before")
+        self.assertEqual({where for _, where in well_formed}, {"/supported_claims_references/3/text"})
+
+    def test_a_precondition_that_reads_a_pointer_with_a_malformed_escape_is_not_satisfied_and_the_receipts_of_the_attempt_are_held_to_that(self):
+        """A rule on the payload of evidence reads its pointer from the registry. With a malformed escape the rule is not satisfied (PRECONDITION_FAILED), the stored receipts of the attempt say that it ran, and the replay
+        of the commit check, which every receipt is held to, blocks it (AUTH004). The same rule with a well formed escape that names the same key holds and finds nothing."""
+        for token, key, holds in (("res~2ult", "res~2ult", False), ("res~0ult", "res~ult", True)):
+            with self.subTest(token):
+                scenario = fx.Scenario()
+                scenario.registry_edit(lambda raw: raw["preconditions"]["PRE-MATCH-PASS"].__setitem__("pointer", "/" + token))
+                for record in sorted(scenario.instances):
+                    if record[0] == "C02" and record[1].startswith("M3W-"):
+                        scenario.edit(record, lambda d: d["content"]["payload"]["value"].__setitem__(key, "PASS"))
+                model = scenario.model()
+                self.assertEqual(fx.outcome(fx.decide(model)), ("ALLOW", []) if holds else ("BLOCK", ["PRECONDITION_FAILED"]))
+                replayed = sorted((f.file.replace("\\", "/").rsplit("/", 1)[-1], f.location) for f in semantics.check_authority(model) if f.code == "AUTH004")
+                self.assertEqual(replayed, [] if holds else [("c07-RCP-REL-0417-B-v1.json", "/outcome/state"), ("c07-RCP-REL-0417-B-v2.json", "/outcome/state")])
+
 
 class MIN04AWrapperIsNamedOnceInTheCommonOriginFindings(unittest.TestCase):
     ALIAS = "GR-5521-ALIAS"

@@ -40,7 +40,7 @@
       "id": "MAJ-02",
       "kind": "material",
       "invariant": "B. Decision-relevant quantities remain exact",
-      "state": "A receipt of an earlier attempt states structured effects (in the unit of a cumulative limit) whose exact sum is not a number that a double holds digit for digit, or whose sum with the other entries of the ledger is not; or a rule (a precondition on the payload of evidence or on the state of the target) compares two numbers whose binary values are not the numbers as written (1e23 and 100000000000000000000000 are one number and were two; 1e23 and 99999999999999991611392 are two numbers and were one); or the age of a record is compared with a limit in hours (the freshness policy of the record, the rule of a precondition on fresh evidence, the check of a stale label) and the double of the age and the double of the limit are not in the order that the exact age (whole microseconds) and the exact limit are in (a limit a hair under or over a whole number of microseconds, such as 2.7777777777777777e-10 and 1.25e-8 hours); or a statement of a response keeps the number of a claim only as a double does (two numbers that differ beyond the digits a double holds); or the rule of a precondition on fresh evidence states a limit that is not a finite, non-negative real number (a string, a boolean or infinity: the registry refuses each when it is read, so only a model built in memory carries one, and it is judged by the one reader of a limit).",
+      "state": "A receipt of an earlier attempt states structured effects (in the unit of a cumulative limit) whose exact sum is not a number that a double holds digit for digit, or whose sum with the other entries of the ledger is not; or a rule (a precondition on the payload of evidence or on the state of the target) compares two numbers whose binary values are not the numbers as written (1e23 and 100000000000000000000000 are one number and were two; 1e23 and 99999999999999991611392 are two numbers and were one); or the age of a record is compared with a limit in hours (the freshness policy of the record, the rule of a precondition on fresh evidence, the check of a stale label) and the double of the age and the double of the limit are not in the order that the exact age (whole microseconds) and the exact limit are in (a limit a hair under or over a whole number of microseconds, such as 2.7777777777777777e-10 and 1.25e-8 hours); or a statement of a response keeps the number of a claim only as a double does (two numbers that differ beyond the digits a double holds); or two values that the semantic checks of a receipt compare as they are read from the records (the action, the target and the accounting record of an effect, and the proposal, the grant and the target of a receipt) hold a number inside an object or a list that is written two ways, a state that the schema refuses, since those objects hold text, so that only a model built in memory carries it; or the rule of a precondition on fresh evidence states a limit that is not a finite, non-negative real number (a string, a boolean or infinity: the registry refuses each when it is read, so only a model built in memory carries one, and it is judged by the one reader of a limit).",
       "old": "The ledger entry of the attempt was converted to a binary floating-point number, which lost the increment or added one; a total above the limit could read as a total at the limit (the commit check ALLOWed), and a total at the limit could read as one above it (it BLOCKed). A rule compared an integer and a double by their binary values, so that one number written two ways was two numbers, and two numbers could be one.",
       "new": "The ledger entry is the exact sum (an integer, or an exact fraction), the sums and the comparison with the limit are exact, and the commit check BLOCKs with CUMULATIVE_LIMIT exactly when the exact total is above the limit. A rule compares numbers as they are written. The age of a record and its limit are compared exactly, in the three places that judge them, and a record exactly as old as its limit allows is fresh. A response states a claim only by the claim's own number.",
       "allowed": [
@@ -53,7 +53,8 @@
         "reason PRECONDITION_FAILED added or removed for a rule on fresh evidence, in the same way",
         "reason PRECONDITION_FAILED added for a rule on fresh evidence whose limit is a string, a boolean or infinity: the rule is not satisfied, where v1.0.10 read the string as a number, true as one hour and infinity as no limit (a fail-closed change; the registry refuses each of these values when it is read)",
         "semantic MISS003 added or removed for a stale label, in the same way: it is unjustified exactly when the record is not older than its limit",
-        "a statement of a response that counted as stating a claim only by a number that a double cannot tell from the claim's no longer counts, so that a coverage finding of the response check may appear"
+        "semantic AUTH010 and ACC006 added or removed, and the list of what the receipts disagree about changed in the message of ACC007, for two values that hold a number inside an object or a list written two ways: that number is compared by its written value, as a number beside one already was",
+        "a statement of a response that counted as stating a claim only by a number that a double cannot tell from the claim's no longer counts, so that RESP004 (the response states fewer of the packet's supported claims than it must, or does not mention an item) may be added; it is never removed, because two quantities that are equal as written are equal as doubles"
       ],
       "why": "An allow/block decision about an amount must not depend on the width of a floating-point number, in either direction. The increment was in the records, and it was lost between reading them and comparing them. A number is one number however it is written, and two numbers are not one because a double cannot tell them apart."
     },
@@ -110,20 +111,25 @@
       "id": "MIN-02",
       "kind": "minor",
       "invariant": "A snapshot is complete as of its as-of time",
-      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly or is not stated (unknown); or states no time at which it was attempted that can be compared exactly (the attempt time is unknown or is not a time that can be compared exactly).",
+      "state": "An ordinary completed retrieval unit of a selection (not the unit behind a not_retrieved gap, which was already judged) states a completion time that is after the selection's as-of time, or before the time the retrieval was attempted, or that cannot be compared exactly or is not stated (unknown); or states no time at which it was attempted that can be compared exactly (the attempt time is unknown or is not a time that can be compared exactly); or belongs to a selection whose as-of time cannot be compared exactly (a well-formed RFC 3339 time with a zone and more than six meaningful fractional digits).",
       "old": "No finding.",
-      "new": "MISS001 at the unit (/retrieval/N): a retrieval does not complete before it is attempted, a snapshot as of one time does not contain a retrieval that completed after it, and a completed retrieval whose attempt or completion time cannot be compared exactly cannot be shown to have been attempted before it completed, or to have completed by the as-of time.",
-      "allowed": ["semantic MISS001 added at /retrieval/N of the selection"],
+      "new": "MISS001 at the unit (/retrieval/N): a retrieval does not complete before it is attempted, a snapshot as of one time does not contain a retrieval that completed after it, and a completed retrieval whose attempt or completion time cannot be compared exactly cannot be shown to have been attempted before it completed, or to have completed by the as-of time. Where the as-of time of the selection cannot be compared exactly, nothing can be shown to have completed by it, and each ordinary completed unit of the selection has a finding of its own that says so. The unit behind a not_retrieved gap keeps what it had: an as-of time that cannot be compared stops the check with input error INP002, as in v1.0.10.",
+      "allowed": ["semantic MISS001 added at /retrieval/N of the selection, one for each of the following that holds for the unit: the as-of time of the selection cannot be compared exactly, the start time is unknown or cannot be compared exactly or is after the completion time, the completion time is after the as-of time; a unit whose completion time is unknown or cannot be compared exactly has that one finding and no other"],
       "why": "The census of a snapshot has the same chronology as the gaps that rest on it."
     },
     {
       "id": "MIN-03",
       "kind": "minor",
       "invariant": "RFC 6901 pointers",
-      "state": "A JSON pointer that holds a '~' that is not followed by 0 or 1 (a precondition's pointer, a claim's payload_location, a response's pointer).",
+      "state": "A JSON pointer that holds a '~' that is not followed by 0 or 1 (a precondition's pointer, a claim's payload_location). A pointer that a response cites into its packet cannot differ: no key of the packet's schema holds a '~', so such a pointer resolved in no version.",
       "old": "The pointer resolved, reading the characters literally.",
-      "new": "The pointer does not resolve (KeyError), as the patch module already decided for the pointers it follows.",
-      "allowed": ["a precondition that reads such a pointer is not satisfied (PRECONDITION_FAILED)", "semantic REF-class findings for a payload_location that does not resolve, where the check reports one"],
+      "new": "The pointer does not resolve (KeyError), as the patch module already decided for the pointers it follows. What reads the pointer treats it as it treats any pointer that does not resolve.",
+      "allowed": [
+        "a precondition that reads such a pointer is not satisfied (PRECONDITION_FAILED)",
+        "semantic REF003 added for a payload_location that does not resolve",
+        "semantic PKT001 and PKT005 findings of a supported claim that cites a payload by such a pointer, added or removed: the claim is compared only with the references that do resolve, as it is for every pointer that does not resolve (REF003 reports the pointer), so what the unresolved payload supported is no longer supported and what it contradicted is no longer contradicted",
+        "what follows from the reason PRECONDITION_FAILED for a receipt (DERIVED-REPLAY) and for a stored evaluation (DERIVED-STORED-EVALUATION)"
+      ],
       "why": "RFC 6901 defines '~0' and '~1' and nothing else after a tilde."
     },
     {
@@ -163,7 +169,7 @@
       "id": "DERIVED-REPLAY",
       "kind": "derived",
       "invariant": "A, B, D",
-      "state": "A receipt whose replayed attempt is in the state of MAJ-01, MAJ-02, MAJ-04 or DERIVED-EVIDENCE-ELIGIBILITY. The replay is the commit check for the receipt's proposal and grant at the time the receipt was submitted, over the ledger of the receipts before it: the attempt is in the state of MAJ-01 or MAJ-04 when the records it cites, or the inputs of those, are in that state; it is in the state of MAJ-02 when an earlier receipt in that ledger, or a rule that the replay evaluates, is.",
+      "state": "A receipt whose replayed attempt is in the state of MAJ-01, MAJ-02, MAJ-04, MIN-03 or DERIVED-EVIDENCE-ELIGIBILITY. The replay is the commit check for the receipt's proposal and grant at the time the receipt was submitted, over the ledger of the receipts before it: the attempt is in the state of MAJ-01 or MAJ-04 when the records it cites, or the inputs of those, are in that state; it is in the state of MAJ-02 when an earlier receipt in that ledger, or a rule that the replay evaluates, is; it is in the state of MIN-03 when a rule that the replay evaluates reads a pointer with a malformed escape.",
       "old": "The replay allowed the attempt, or blocked it for the reasons of v1.0.10, and the receipt was held to that.",
       "new": "The receipt is held to the decision of the commit check as it is now, by the same three checks of the receipt: AUTH004 (the commit check blocks an attempt that the receipt says ran), AUTH005 (the reason of a rejection does not name a blocking check) and AUTH007 (the reason of a rejection cites a check that does not fail, or the commit check passes a rejected attempt).",
       "allowed": [
@@ -185,6 +191,16 @@
         "the text of an existing PRECONDITION_FAILED reason only: the clause that names the cited records that disagree ('satisfied by P, not by Q') lists the usable records only, and is not there where fewer than two records are selected"
       ],
       "why": "A rule reads only evidence that can be relied on. Evidence whose ancestry or versions cannot be relied on is refused where it is cited, and it is neither a witness for a rule nor one against it."
+    },
+    {
+      "id": "DERIVED-STORED-EVALUATION",
+      "kind": "derived",
+      "invariant": "A, B, C, D and the minor corrections that change a decision of the commit check",
+      "state": "A stored gateway evaluation (an entry of a gateway-scenarios.json file: a proposal, a grant, a time, and the decision and codes that it expects) for which the commit check gives, in v1.0.11, another decision or other codes than it gave in v1.0.10, because of a family above (MAJ-01, MAJ-02, MAJ-04, MIN-03 or DERIVED-EVIDENCE-ELIGIBILITY). The stored examples are in no such state: every stored evaluation gives the same decision and the same reasons.",
+      "old": "The command's gateway stage found the stored expectation to hold.",
+      "new": "The command's gateway stage reports GW001 for the entry: it expected one decision and one list of codes, and the check now gives another.",
+      "allowed": ["gateway-stage GW001 added for such an entry, or removed for an entry that v1.0.10 reported and whose expectation the commit check now meets (no other finding of the stage changes)"],
+      "why": "The stage compares what an entry expects with what the commit check gives. When the check gives another answer for a reason that a family declares, the comparison says so. The comparison itself is the same in v1.0.10 and v1.0.11."
     },
     {
       "id": "METADATA",
