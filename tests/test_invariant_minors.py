@@ -288,6 +288,34 @@ class MIN03AMalformedPointerEscapeDoesNotResolve(unittest.TestCase):
         self.assertEqual({code for code, _ in well_formed}, {"PKT005"}, "a pointer that resolves is compared as before")
         self.assertEqual({where for _, where in well_formed}, {"/supported_claims_references/3/text"})
 
+    def test_what_a_claim_with_a_pointer_with_a_malformed_escape_is_held_to_depends_on_what_else_it_cites(self):
+        """Where no payload that the claim cites resolves, it has nothing to be compared with and it is not held to what the claims that it cites say either: REF003 reports the pointer, and PKT001 and PKT005 are gone
+        (v1.0.10 compared it with the payload that the characters of the pointer named). Beside a payload that resolves it is held to that payload and to the claims that it cites as before: a figure that only the
+        unresolved payload held is no longer accounted for, and what the unresolved payload said that the claim did not state is no longer asked of it."""
+        stored = support.example_model().get(*PACKET).data["supported_claims_references"][3]["text"]
+
+        def findings(references, text):
+            scenario = fx.Scenario()
+            scenario.edit(("C02", "M3W-0417", "v1"), lambda d: d["content"]["payload"]["value"].__setitem__("x~2", {"result": "PASS", "quantity_received": 99}))
+
+            def build(d):
+                claim = d["supported_claims_references"][3]
+                whole = copy.deepcopy(claim["supporting_references"][0])
+                made = {"malformed": dict(copy.deepcopy(whole), payload_location="/value/x~2"), "whole": whole, "figure": dict(copy.deepcopy(whole), payload_location="/value/quantity_received"),
+                        "quoted": copy.deepcopy(d["supported_claims_references"][2]["supporting_references"][0])}
+                claim["supporting_references"] = [made[name] for name in references]
+                claim["text"] = text
+            scenario.edit(PACKET, build)
+            return [(f.code, f.message) for f in semantics.run_all(scenario.model()) if f.code in ("PKT001", "PKT005", "REF003") and f.location.startswith("/supported_claims_references/3")]
+        codes_of = lambda rows: sorted(code for code, _ in rows)
+        self.assertEqual(codes_of(findings(["malformed", "quoted"], stored)), ["REF003"], "no payload resolves: not compared, and not held to the claim that it quotes")
+        self.assertIn("PKT001", codes_of(findings(["whole", "quoted"], stored)), "positive control: with a payload that resolves, the quoted claim is still held to the text")
+        self.assertEqual(codes_of(findings(["malformed", "figure"], "Goods receipt: 60 units received.")), ["REF003"], "what the unresolved payload said that the claim did not state is no longer asked of it")
+        rows = findings(["malformed", "figure"], "Goods receipt: 60 units received, and 99 units also.")
+        self.assertEqual(codes_of(rows), ["PKT005", "REF003"])
+        unaccounted = [message for code, message in rows if code == "PKT005"]
+        self.assertEqual(unaccounted, ["the claim states the figure 99, which what it cites does not account for (M3W-0417 v1 payload /value/quantity_received)"])
+
     def test_a_precondition_that_reads_a_pointer_with_a_malformed_escape_is_not_satisfied_and_the_receipts_of_the_attempt_are_held_to_that(self):
         """A rule on the payload of evidence reads its pointer from the registry. With a malformed escape the rule is not satisfied (PRECONDITION_FAILED), the stored receipts of the attempt say that it ran, and the replay
         of the commit check, which every receipt is held to, blocks it (AUTH004). The same rule with a well formed escape that names the same key holds and finds nothing."""

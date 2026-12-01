@@ -371,6 +371,23 @@ class TheDeclaredDifferencesAreWellFormed(unittest.TestCase):
                 for mark in self.CUES:
                     self.assertEqual(declared[mark] - said[mark] - {"*"}, set(), "%s: `codes` declares these as %s, and no item says so" % (family["id"], mark))
 
+    def test_a_condition_that_a_family_gives_for_a_mark_is_said_in_its_prose(self):
+        """`when` gives, for a code and a mark that depend on the shape of the state, the conditions under which the family allows it, each as a phrase. The gate reads the conditions from here and from no other copy,
+        and the prose says the same: the code is a declared mark of the family, and each phrase is in an item that names the code and says the mark."""
+        said = 0
+        for family in self.load()["families"]:
+            for section, by_code in family.get("when", {}).items():
+                for code, by_mark in by_code.items():
+                    for mark, phrases in by_mark.items():
+                        with self.subTest(family["id"], code=code, mark=mark):
+                            self.assertIn(code, family["codes"][section][mark], "`when` gives a condition for a mark that `codes` does not declare")
+                            self.assertTrue(phrases and len(phrases) == len(set(phrases)) and all(isinstance(phrase, str) and phrase for phrase in phrases))
+                            for phrase in phrases:
+                                said += 1
+                                self.assertTrue(any(re.search(r"\b%s\b" % code, item) and self.CUES[mark].search(item) and phrase in item for item in family["allowed"]),
+                                                "no item of %s names %s, says %s and has the condition %r" % (family["id"], code, mark, phrase))
+        self.assertGreater(said, 0, "no family gives a condition: the gate has nothing to judge the shape of a claim by")
+
     def test_a_row_that_a_defect_changes_points_at_a_family_that_is_declared(self):
         ids = {family["id"] for family in self.load()["families"]}
         for name in mx.NAMES:
