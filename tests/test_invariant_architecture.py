@@ -10,6 +10,7 @@ may touch the raw data.
 """
 import ast
 import contextlib
+import copy
 import itertools
 import json
 import os
@@ -630,6 +631,22 @@ class Quantities(unittest.TestCase):
                                         (inf, inf, True), (inf, -inf, False), (inf, 5, False), (5, inf, False), (inf, 10 ** 400, False), (nan, nan, False), (nan, 5, False), (5, nan, False), (nan, inf, False)):
             with self.subTest(first=first, second=second):
                 self.assertEqual(gateway.same_value(first, second), expected, "a number that is not finite is not read as a fraction: it is the same only as itself (and a number that is not a number is not even that)")
+
+    def test_two_records_of_the_state_of_the_target_that_state_one_number_two_ways_agree(self):
+        """The records of the latest instant of the state of the target are merged with the same comparison: one number written two ways is one value, and two numbers that a double cannot tell apart are two."""
+        for first, second, equals, expected in (("1e23", "int:100000000000000000000000", "1e23", "ALLOW"), ("int:100000000000000000000000", "1e23", "int:100000000000000000000000", "ALLOW"),
+                                                ("1e23", "int:99999999999999991611392", "1e23", "BLOCK"), ("1e23", "int:100000000000000000000001", "1e23", "BLOCK"), ("18400", "18400.0", "18400", "ALLOW")):
+            with self.subTest(first=first, second=second):
+                scenario = fx.equality_scenario(first, equals, via="target")
+
+                def add_second(raw, second=second):
+                    entry = copy.deepcopy(raw["target_states"][1])
+                    entry["state"]["amount_units"] = fx.number(second)
+                    raw["target_states"].append(entry)
+                scenario.registry_edit(add_second)
+                verdict, codes = fx.outcome(fx.decide(scenario.model()))
+                self.assertEqual(verdict, expected)
+                self.assertEqual(codes, [] if expected == "ALLOW" else ["PRECONDITION_FAILED"])
 
 
 class AgeAndLimit(unittest.TestCase):
