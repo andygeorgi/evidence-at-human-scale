@@ -402,5 +402,15 @@ class ContractPageExcerpts(unittest.TestCase):
         self.assertEqual(excerpt_differences({"a": [1, 2, 3]}, {"a": [1, 2]}), ["$.a"])
 
 
+class TheImplementationGuideStatesWhatASupportedClaimRestsOn(unittest.TestCase):
+    """A supported claim points to the exact version of a C02 record and either to a claim of it by its claim_id or to an exact payload reference: a record that holds a payload has no claim_id to name."""
+
+    def test_a_supported_claim_has_an_exact_record_version_and_either_a_claim_identifier_or_a_payload_reference(self):
+        item = re.search(r"(?m)^\d+\. \*\*Supported claims\*\*(.*)$", text("docs/implementation-guide.md")).group(1)
+        self.assertIn("exact record version", item)
+        claim_id, payload = r"claim (?:identifier|id)\b|claim_id", r"payload[ _](?:reference|pointer)"
+        self.assertRegex(item, r"(?i)(?:%s).*\bor\b.*(?:%s)|(?:%s).*\bor\b.*(?:%s)" % (claim_id, payload, payload, claim_id))
+
+
 if __name__ == "__main__":
     unittest.main()

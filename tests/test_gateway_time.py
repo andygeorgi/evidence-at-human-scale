@@ -1217,7 +1217,7 @@ class AnApprovalOrFreshnessTimeFinerThanAMicrosecondIsReportedWhereItStandsAndNe
     is the same instant as the six digits and is read exactly. Other times that the checks read, such as the as-of time of a selection or a packet, are not covered here.
     """
 
-    APPROVAL, EVALUATED = "2026-11-23T15:20:00", "2026-11-23T10:00:00"
+    APPROVAL, EVALUATED = "2026-11-23T15:20:00", "2026-11-23T09:59:59"
     EXACT = (".123456Z", ".1234560Z", ".0000000Z")
     FINER = ".1234567Z"
     GRANT_B = "c06-GRT-APPR-0417-B-v1.json"

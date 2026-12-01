@@ -72,6 +72,13 @@ class Citation(unittest.TestCase):
         self.assertNotRegex(cff, r"(?im)^\s*affiliation\s*:")
         self.assertNotIn("Microsoft", cff)
 
+    def test_the_preferred_citation_is_dated_in_the_year_and_month_of_the_release(self):
+        cff = text("CITATION.cff")
+        year, month = re.search(r'(?m)^date-released: "(\d{4})-(\d{2})-\d{2}"$', cff).groups()
+        preferred = cff.split("\npreferred-citation:\n", 1)[1]
+        self.assertEqual(int(re.search(r"(?m)^  year: (\d+)$", preferred).group(1)), int(year))
+        self.assertEqual(int(re.search(r"(?m)^  month: (\d+)$", preferred).group(1)), int(month))
+
 
 class MitLicense(unittest.TestCase):
     def test_the_license_file_is_the_standard_mit_text_for_the_author_and_is_unaltered(self):

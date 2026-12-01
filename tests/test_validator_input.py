@@ -13,6 +13,7 @@ from unittest import mock
 import support  # noqa: F401  (puts scripts/ on the path)
 
 import validate_examples as ve
+from eahs.model import load_model
 from eahs.status import FAIL, INPUT_ERROR, NOT_ASSESSED, PASS, SKIPPED, overall
 
 from test_validator_states import Scratch as _Scratch, cli, states
@@ -188,6 +189,95 @@ class RawSourceExports(Scratch):
         results = ve.run(self.root)
         self.assertEqual(stage(results, "instances").status, NOT_ASSESSED)
         self.assertEqual(overall(results), NOT_ASSESSED)
+
+
+class AnOrdinaryFileInARawFolderIsNeverAContractInstance(Scratch):
+    """The raw-data area is a folder named raw, at any depth. A file there is a source export and is read as non-contract input, whatever its fields say: a contract_id inside it, one that names a contract
+    included, does not make it an instance. Only a name like a contract instance (c02-....json) is read as one wherever it lies, and outside a raw folder a contract_id still makes a file an instance."""
+
+    ORDINARY = "01-source-records/raw/erp-extract-PO-RAW-1.json"
+    COUNTED = (PASS, [], 37)
+
+    def stored(self):
+        return json.loads((support.EXAMPLES / "01-source-records" / "c02-PO-77231-v1.json").read_text(encoding="utf-8"))
+
+    def record(self, record_id="PO-RAW-1"):
+        """A whole C02 record: a copy of a stored one with an identity of its own."""
+        source = self.stored()
+        source["identity_schema"]["record_id"] = record_id
+        return source
+
+    def instances_after_writing(self, name, content):
+        self.write(name, content if isinstance(content, str) else json.dumps(content))
+        return self.run_stage("instances")
+
+    def verdict(self, instances):
+        return instances.status, instances.findings, instances.evaluated
+
+    def test_an_ordinary_raw_file_without_a_contract_id_or_with_an_unknown_one_is_ignored(self):
+        for label, content in (("no contract_id", {"x": 1}), ("C99", {"contract_id": "C99", "x": 1})):
+            with self.subTest(label):
+                self.fresh()
+                instances = self.instances_after_writing(self.ORDINARY, content)
+                self.assertEqual(self.verdict(instances), self.COUNTED)
+                self.assertIn("5 other JSON file(s) are not contract instances", instances.detail)
+
+    def test_an_ordinary_raw_file_that_names_a_contract_is_ignored_and_is_no_instance(self):
+        self.fresh()
+        self.write(self.ORDINARY, json.dumps(self.record()))
+        model, findings = load_model(self.root)
+        self.assertEqual((len(model.instances), findings), (37, []))
+        self.assertTrue(any(path.replace("\\", "/").endswith(self.ORDINARY) for path in model.ignored))
+        self.assertEqual(self.verdict(self.run_stage("instances")), self.COUNTED)
+
+    def test_it_is_ignored_whatever_it_holds(self):
+        everything = [("a record whose identity is already an instance", self.stored())] + [(contract, {"contract_id": contract}) for contract in ("C01", "C02", "C03", "C04", "C05", "C06", "C07")]
+        for label, content in everything:
+            with self.subTest(label):
+                self.fresh()
+                self.assertEqual(self.verdict(self.instances_after_writing(self.ORDINARY, content)), self.COUNTED)
+
+    def test_a_raw_folder_exempts_a_file_at_any_depth(self):
+        for name in ("raw/export-1.json", "01-source-records/raw/2026/11/export-2.json"):
+            with self.subTest(name):
+                self.fresh()
+                self.assertEqual(self.verdict(self.instances_after_writing(name, self.record())), self.COUNTED)
+
+    def test_a_name_like_a_contract_instance_is_still_read_as_one_in_a_raw_folder(self):
+        self.fresh()
+        instances = self.instances_after_writing("01-source-records/raw/c02-PO-RAW-1-v1.json", self.record())
+        self.assertEqual(self.verdict(instances), (PASS, [], 38))
+        for label, name, content, message in (("a contract_id that names another contract", "01-source-records/raw/c02-PO-RAW-2-v1.json", {"contract_id": "C03"}, "the file name says C02, but its contract_id is C03"),
+                                              ("no contract_id", "01-source-records/raw/c03-PO-RAW-3-v1.json", {"x": 1}, "has no contract_id")):
+            with self.subTest(label):
+                self.fresh()
+                instances = self.instances_after_writing(name, content)
+                self.assertEqual([f.code for f in instances.findings], ["ID005"])
+                self.assertIn(message, instances.findings[0].message)
+
+    def test_outside_a_raw_folder_a_contract_id_still_makes_a_file_an_instance(self):
+        for name in ("01-source-records/c02-PO-RAW-1-v1.json", "01-source-records/evidence-export.json", "notes/anything.json"):
+            with self.subTest(name):
+                self.fresh()
+                self.assertEqual(self.verdict(self.instances_after_writing(name, self.record())), (PASS, [], 38))
+
+    def test_genuine_instances_keep_their_duplicate_identity_and_strict_json_checks(self):
+        self.fresh()
+        instances = self.instances_after_writing("01-source-records/c02-PO-77231-v1-again.json", self.stored())
+        self.assertEqual([f.code for f in instances.findings], ["ID001"])
+        for name in ("01-source-records/c02-X-v1.json", self.ORDINARY):
+            with self.subTest(name):
+                self.fresh()
+                instances = self.instances_after_writing(name, '{"contract_id": "C02", "contract_id": "C02"}')
+                self.assertEqual((instances.status, [f.code for f in instances.findings]), (INPUT_ERROR, ["ID000"]), "a repeated key is read strictly wherever the file lies")
+
+    def test_the_command_does_not_count_an_ordinary_raw_file_as_an_instance(self):
+        self.fresh()
+        self.write(self.ORDINARY, json.dumps(self.record()))
+        done = cli("--examples", str(self.root), "--only", "instances", "--json")
+        instances = next(s for s in json.loads(done.stdout)["stages"] if s["stage"] == "instances")
+        self.assertEqual((done.returncode, instances["status"], instances["evaluated"], instances["findings"]), (0, PASS, 37, []))
+        self.assertIn("5 other JSON file(s) are not contract instances", instances["detail"])
 
 
 class TheScenarioFiles(Scratch, Actionable):

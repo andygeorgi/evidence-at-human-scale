@@ -50,7 +50,7 @@ Test this by changing a restricted record (its count, its freshness, its materia
 
 Then keep five headings, in this order, and never merge them:
 
-1. **Supported claims**, each with the exact record version and claim identifier it rests on.
+1. **Supported claims**, each with the exact record version it rests on and either the claim identifier or an exact payload reference.
 2. **Labeled inferences**, each marked as an interpretation with its method and limits.
 3. **Conflicts and gaps**, using the seven labels: `missing`, `not_retrieved`, `inaccessible`, `unavailable`, `negative`, `not_assessed`, `stale` ([how to choose one](paper/08-uncertainty.md)).
 4. **Recommendations** and their basis, clearly not instructions.
