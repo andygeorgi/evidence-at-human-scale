@@ -5,6 +5,7 @@ written. The selection reads no time that its context does not cover. The packet
 proposal (C05) rests on the context of the packet it is bound to. These are decision-time checks on the snapshot. The commit-time checks of the
 gateway ask another question at another time, and a later correction does not make an earlier snapshot wrong.
 """
+import json
 import unittest
 
 import support  # noqa: F401  (puts scripts/ on the path)
@@ -12,6 +13,9 @@ import support  # noqa: F401  (puts scripts/ on the path)
 from eahs import semantics
 from eahs.cases import mutate_model, run_case
 from eahs.gateway import same_instant
+from eahs.status import FAIL, PASS
+
+from test_validator_states import Scratch, cli
 
 CTX1, CTX2 = "C01 CTX-0417 v1", "C01 CTX-0417 v2"
 SEL1 = "C03 SEL-0417 v1"
@@ -220,6 +224,178 @@ class AProposalRestsOnTheContextOfItsPacket(unittest.TestCase):
                 self.assertEqual([(f.code, f.location) for f in found], [("PKT006", "/identity_binding/context_reference")])
                 self.assertIn(packet, found[0].message)
                 self.assertIn("CTX-0417 %s" % other, found[0].message)
+
+
+class ATimeScopeIsAnIntervalAndItsStartIsNotAfterItsEnd(unittest.TestCase):
+    """The time scope of a selection is an interval: its start is no later than its end, compared as instants, and equal bounds are one instant and valid. It also lies within the interval of its context,
+    CTX-0417 v1, which runs from 2025-11-24T00:00:00Z to 2026-11-23T10:00:00Z. A scope that starts after it ends is found at the scope even when each of its bounds lies within that interval."""
+
+    START, END = "/identity_scope/time_scope/start", "/identity_scope/time_scope/end"
+    FOUND = [("PKT002", "c03-SEL-0417-v1.json", "/identity_scope/time_scope")]
+
+    def scope(self, start, end):
+        return change(SEL1, rep(self.START, start), rep(self.END, end))
+
+    def findings(self, start, end):
+        return packet_findings(self.scope(start, end))
+
+    def test_a_scope_that_starts_before_it_ends_inside_the_interval_is_accepted(self):
+        for start, end in (("2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z"), ("2025-11-24T00:00:00Z", "2026-11-23T10:00:00Z"), ("2026-06-01T00:00:00Z", "2026-06-01T00:00:00.000001Z")):
+            with self.subTest(start=start, end=end):
+                self.assertEqual(self.findings(start, end), [])
+
+    def test_a_scope_whose_start_is_its_end_is_one_instant_and_is_accepted(self):
+        for instant in ("2026-06-01T00:00:00Z", "2025-11-24T00:00:00Z", "2026-11-23T10:00:00Z"):
+            with self.subTest(instant):
+                self.assertEqual(self.findings(instant, instant), [])
+
+    def test_a_start_one_microsecond_after_the_end_is_found_at_the_scope(self):
+        found = self.findings("2026-06-01T00:00:00.000001Z", "2026-06-01T00:00:00Z")
+        self.assertEqual(where(found), self.FOUND)
+        for part in ("2026-06-01T00:00:00.000001Z", "2026-06-01T00:00:00Z", "starts after it ends"):
+            self.assertIn(part, found[0].message)
+        self.assertEqual(codes(self.scope("2026-06-01T00:00:00.000001Z", "2026-06-01T00:00:00Z")), ["PKT002"], "also when the whole pipeline runs")
+
+    def test_a_start_after_the_interval_of_the_context_is_found(self):
+        """The first two scopes end inside or before the interval, so each bound passes the test of the interval on its own. The third ends after it."""
+        for end in ("2026-11-23T09:00:00Z", "2025-11-23T00:00:00Z", "2026-11-23T12:00:00Z"):
+            with self.subTest(end):
+                self.assertEqual(where(self.findings("2026-11-23T11:00:00Z", end)), self.FOUND)
+
+    def test_an_end_before_the_interval_of_the_context_is_found(self):
+        """The first two scopes start inside or after the interval. The third starts before it."""
+        for start in ("2025-12-01T00:00:00Z", "2026-11-23T11:00:00Z", "2025-11-20T00:00:00Z"):
+            with self.subTest(start):
+                self.assertEqual(where(self.findings(start, "2025-11-23T00:00:00Z")), self.FOUND)
+
+    def test_a_scope_that_the_interval_of_the_context_already_found_keeps_its_diagnostic(self):
+        found = self.findings("2025-11-20T00:00:00Z", "2025-11-10T00:00:00Z")
+        self.assertEqual(where(found), self.FOUND)
+        self.assertIn("starts before the interval", found[0].message)
+        self.assertNotIn("starts after it ends", found[0].message)
+        found = self.findings("2026-12-01T00:00:00Z", "2026-11-30T00:00:00Z")
+        self.assertEqual(where(found), self.FOUND)
+        self.assertIn("ends after the interval", found[0].message)
+        self.assertNotIn("starts after it ends", found[0].message)
+
+    def test_the_bounds_are_compared_as_instants_and_not_as_written(self):
+        """2026-06-01T00:30:00-05:00 is 05:30:00Z, so it is later than 04:00:00Z although it is written as an earlier time of day."""
+        self.assertEqual(where(self.findings("2026-06-01T00:30:00-05:00", "2026-06-01T04:00:00Z")), self.FOUND)
+        self.assertEqual(self.findings("2026-06-01T04:00:00Z", "2026-06-01T00:30:00-05:00"), [])
+        for start, end in (("2026-06-01T01:00:00+01:00", "2026-06-01T00:00:00Z"), ("2026-06-01T00:00:00.000000Z", "2026-06-01T00:00:00+00:00"), ("2026-05-31T19:00:00-05:00", "2026-06-01T00:00:00Z")):
+            with self.subTest(start=start, end=end):
+                self.assertEqual(self.findings(start, end), [], "one instant written two ways is one instant")
+
+    def test_a_bound_that_cannot_be_read_exactly_is_judged_as_it_was(self):
+        found = self.findings("2026-06-01T00:00:00.0000001Z", "2026-06-01T00:00:00Z")
+        self.assertEqual(where(found), self.FOUND)
+        self.assertIn("cannot be compared exactly", found[0].message)
+
+
+class AStaleLabelRestsOnAnEvaluationMadeNoLaterThanTheSnapshot(unittest.TestCase):
+    """The selection and its packet call SCR-S1042 v1 stale, as evaluated at their as-of time, 2026-11-23T10:00:00Z, under a limit of 24 hours. An evaluation made after the as-of time says what was true after
+    the snapshot, so it cannot justify a label in it. The selection and the copy of its gap in the packet are each judged, and a record exactly as old as the limit is fresh."""
+
+    SELECTION_EVALUATED = "/conflicts_gaps/missingness/6/freshness/evaluated_at"
+    PACKET_EVALUATED = "/coverage_omissions_gaps/missingness/6/freshness/evaluated_at"
+    SCREENING, EVENT = "C02 SCR-S1042 v1", "/times/event/value"
+    LATE = [("MISS003", "c03-SEL-0417-v1.json", SELECTION_EVALUATED), ("MISS003", "c04-PKT-0417-v1.json", PACKET_EVALUATED)]
+    TOO_FRESH = [("MISS003", "c03-SEL-0417-v1.json", "/conflicts_gaps/missingness/6"), ("MISS003", "c04-PKT-0417-v1.json", "/coverage_omissions_gaps/missingness/6")]
+
+    def evaluated(self, written, selection=True, packet=True):
+        """Mutations that say the stale label was evaluated at `written`, in the selection and in the copy of the gap in its packet."""
+        return ([change(SEL1, rep(self.SELECTION_EVALUATED, written))] if selection else []) + ([change(PKT1, rep(self.PACKET_EVALUATED, written))] if packet else [])
+
+    def findings(self, *mutations):
+        """The findings of the check of a stale label (MISS003) once every mutation is applied."""
+        model, _ = mutate_model(support.example_model(), list(mutations))
+        return [f for f in semantics.check_missingness(model) if f.code == "MISS003"]
+
+    def test_the_stored_label_was_evaluated_at_the_as_of_time_and_is_accepted(self):
+        selection = support.example_model().get("C03", "SEL-0417", "v1")
+        self.assertEqual(selection.data["conflicts_gaps"]["missingness"][6]["freshness"]["evaluated_at"], selection.data["identity_scope"]["as_of"])
+        self.assertEqual(self.findings(), [])
+
+    def test_an_evaluation_at_the_as_of_time_or_before_it_is_accepted(self):
+        for written in ("2026-11-23T10:00:00Z", "2026-11-23T09:59:59.999999Z", "2026-11-23T09:00:00Z"):
+            with self.subTest(written):
+                self.assertEqual(self.findings(*self.evaluated(written)), [])
+
+    def test_the_as_of_time_written_another_way_is_the_same_instant(self):
+        for written in ("2026-11-23T11:00:00+01:00", "2026-11-23T05:00:00-05:00", "2026-11-23T10:00:00.000000Z", "2026-11-23T10:00:00.0000000+00:00"):
+            with self.subTest(written):
+                self.assertEqual(self.findings(*self.evaluated(written)), [])
+
+    def test_an_evaluation_after_the_as_of_time_is_found_in_the_selection_and_in_its_packet(self):
+        for written in ("2026-11-23T10:00:00.000001Z", "2026-11-23T11:00:00Z", "2026-11-23T12:00:00+01:00", "2027-01-01T00:00:00Z"):
+            with self.subTest(written):
+                found = self.findings(*self.evaluated(written))
+                self.assertEqual(where(found), self.LATE)
+                for finding in found:
+                    for part in (written, "2026-11-23T10:00:00Z", "SEL-0417 v1", "after"):
+                        self.assertIn(part, finding.message)
+
+    def test_each_copy_of_the_gap_is_judged_on_its_own(self):
+        late = "2026-11-23T11:00:00Z"
+        self.assertEqual(where(self.findings(*self.evaluated(late, packet=False))), self.LATE[:1])
+        self.assertEqual(where(self.findings(*self.evaluated(late, selection=False))), self.LATE[1:])
+
+    def test_a_record_exactly_as_old_as_the_limit_is_fresh_and_a_microsecond_older_is_stale(self):
+        exact = change(self.SCREENING, rep(self.EVENT, "2026-11-22T10:00:00Z"))
+        self.assertEqual(where(self.findings(exact)), self.TOO_FRESH, "24 hours old is not stale, so the label is found")
+        older = change(self.SCREENING, rep(self.EVENT, "2026-11-22T09:59:59.999999Z"))
+        self.assertEqual(self.findings(older), [], "24 hours and a microsecond old is stale, so the label is accepted")
+
+    def test_a_label_found_for_the_age_of_its_record_keeps_that_finding_whenever_it_was_evaluated(self):
+        fresh = change(self.SCREENING, rep(self.EVENT, "2026-11-23T08:00:00Z"))
+        for written in ("2026-11-23T10:00:00Z", "2026-11-23T11:00:00Z"):
+            with self.subTest(written):
+                found = self.findings(fresh, *self.evaluated(written))
+                self.assertEqual(where(found), self.TOO_FRESH)
+                self.assertIn("labeled stale, but the record is", found[0].message)
+
+    def test_a_fresh_record_and_no_stale_gap_is_accepted(self):
+        fresh = change(self.SCREENING, rep(self.EVENT, "2026-11-23T09:00:00Z"))
+        dropped = [{"target": SEL1, "ops": [{"op": "remove", "path": "/conflicts_gaps/missingness/6"}]},
+                   {"target": PKT1, "ops": [{"op": "remove", "path": "/coverage_omissions_gaps/missingness/6"}]}]
+        model, _ = mutate_model(support.example_model(), [fresh] + dropped)
+        self.assertEqual([f.code for f in semantics.check_missingness(model) if f.code in ("MISS003", "MISS005")], [])
+
+    def test_a_time_that_cannot_be_compared_exactly_is_still_reported_as_that(self):
+        found = self.findings(*self.evaluated("2026-11-23T10:00:00.1234567Z"))
+        self.assertEqual(where(found), self.LATE)
+        for finding in found:
+            self.assertIn("cannot be compared exactly", finding.message)
+
+    def test_an_as_of_time_that_cannot_be_compared_exactly_adds_no_finding_of_its_own(self):
+        """Nothing can be shown to be later than it. The gap that the check of a not_retrieved entry would stop at (it needs the as-of time) is taken out of both, to reach the stale label."""
+        unreadable = "2026-11-23T10:00:00.1234567Z"
+        mutations = [change(SEL1, rep("/identity_scope/as_of", unreadable)), {"target": SEL1, "ops": [{"op": "remove", "path": "/conflicts_gaps/missingness/1"}]},
+                     {"target": PKT1, "ops": [{"op": "remove", "path": "/coverage_omissions_gaps/missingness/1"}]},
+                     change(SEL1, rep("/conflicts_gaps/missingness/5/freshness/evaluated_at", "2026-11-23T11:00:00Z")), change(PKT1, rep("/coverage_omissions_gaps/missingness/5/freshness/evaluated_at", "2026-11-23T11:00:00Z"))]
+        self.assertEqual(self.findings(*mutations), [])
+
+
+class ThePublicCommandHoldsTheStaleLabelToTheSnapshotToo(Scratch):
+    """The same rule through `validate_examples.py`, on a temporary copy of the examples: the semantic stage passes when the label was evaluated at the as-of time and fails when it was evaluated later."""
+
+    SELECTION, PACKET = "04-selection-and-missingness/c03-SEL-0417-v1.json", "05-decision-packet/c04-PKT-0417-v1.json"
+
+    def semantic_stage_after_an_evaluation_at(self, written):
+        self.copy()
+        self.edit_json(self.SELECTION, lambda d: d["conflicts_gaps"]["missingness"][6]["freshness"].update(evaluated_at=written))
+        self.edit_json(self.PACKET, lambda d: d["coverage_omissions_gaps"]["missingness"][6]["freshness"].update(evaluated_at=written))
+        done = cli("--examples", str(self.root), "--only", "semantics", "--json")
+        stage = next(s for s in json.loads(done.stdout)["stages"] if s["stage"] == "semantics")
+        return done.returncode, stage["status"], sorted((f["code"], f["file"].rsplit("/", 1)[-1], f["location"]) for f in stage["findings"])
+
+    def test_an_evaluation_at_the_as_of_time_passes(self):
+        self.assertEqual(self.semantic_stage_after_an_evaluation_at("2026-11-23T11:00:00+01:00"), (0, PASS, []))
+
+    def test_an_evaluation_one_microsecond_after_it_fails_at_the_selection_and_at_the_packet(self):
+        self.assertEqual(self.semantic_stage_after_an_evaluation_at("2026-11-23T10:00:00.000001Z"),
+                         (1, FAIL, [("MISS003", "c03-SEL-0417-v1.json", "/conflicts_gaps/missingness/6/freshness/evaluated_at"),
+                                    ("MISS003", "c04-PKT-0417-v1.json", "/coverage_omissions_gaps/missingness/6/freshness/evaluated_at")]))
 
 
 if __name__ == "__main__":

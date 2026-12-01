@@ -440,16 +440,21 @@ def _type_name(value) -> str:
     return {list: "a list", dict: "an object", int: "a number", float: "a number", bool: "true or false", type(None): "null"}.get(type(value), type(value).__name__)
 
 
+def _in_raw_folder(path: Path, root: Path) -> bool:
+    """Whether the file lies under a folder named raw, at any depth and in any case: the documented area of source exports."""
+    return "raw" in [part.lower() for part in path.relative_to(root).parts[:-1]]
+
+
 def _contract_claim_problem(path: Path, root: Path, data) -> Optional[Finding]:
     """Why a JSON file cannot be read as a contract instance although it claims to be one (or is named like one); None if there is no problem.
 
     A top-level ``contract_id`` is a claim to be a contract instance, so it must be valid. A file under a folder named
-    ``raw`` is a source export, and its own fields are its own business, unless its name or its contract_id says otherwise.
+    ``raw`` is a source export, and its own fields are its own business, unless its name is that of a contract instance.
     """
     file = rel(path)
     declared = isinstance(data, dict) and "contract_id" in data
     named_like_a_contract = bool(CONTRACT_FILE.fullmatch(path.name))
-    in_raw_folder = "raw" in [part.lower() for part in path.relative_to(root).parts[:-1]]
+    in_raw_folder = _in_raw_folder(path, root)
     if declared and is_contract_id(data["contract_id"]):
         if named_like_a_contract and path.name[:3].upper() != data["contract_id"]:
             return Finding("ID005", "the file name says %s, but its contract_id is %s" % (path.name[:3].upper(), data["contract_id"]), file, doc=doc_for_contract(data["contract_id"]),
@@ -477,7 +482,7 @@ def _bad_contract_id(file: str, value) -> Finding:
 
 
 def load_model(root: Path) -> Tuple[Model, List[Finding]]:
-    """Index every contract instance below `root` (any .json whose top-level object has contract_id C01-C07).
+    """Index every contract instance below `root` (any .json whose top-level object has contract_id C01-C07, except a source export: a file under a folder named raw whose name is not that of a contract instance).
 
     A file that cannot be read as JSON, one that declares an invalid contract_id, one named like a contract instance that is
     not one, an instance without a readable identity and a duplicate identity are reported as findings: they stop the model
@@ -499,6 +504,9 @@ def load_model(root: Path) -> Tuple[Model, List[Finding]]:
             data = loads_strict(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:  # includes JSONDecodeError and UnicodeDecodeError
             findings.append(Finding("ID000", "cannot read JSON: %s" % exc, rel(path), hint="repair or remove the file; every .json file below the folder must be valid UTF-8 JSON, without NaN, Infinity or a repeated key"))
+            continue
+        if _in_raw_folder(path, root) and not CONTRACT_FILE.fullmatch(path.name):
+            ignored.append(rel(path))
             continue
         problem = _contract_claim_problem(path, root, data)
         if problem is not None:

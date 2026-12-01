@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "Please cite this repository by its version."
 title: "Evidence at Human Scale: Reference Architecture for Accountable Decisions in Agentic Systems"
 type: software
-version: "1.0.11"
+version: "1.0.12"
 date-released: "2026-12-01"
 license: MIT
 authors:
@@ -29,6 +29,6 @@ preferred-citation:
     - family-names: Georgi
       given-names: Andy
   year: 2026
-  month: 11
-  version: "1.0.11"
+  month: 12
+  version: "1.0.12"
   url: "https://github.com/andygeorgi/evidence-at-human-scale"

@@ -634,6 +634,12 @@ def _check_gap(model: Model, inst: Instance, sel: Instance, m: dict, loc: str) -
                 age = age_hours(rec.data, evaluated)
                 if limit is not None and age is not None and age <= limit:
                     out.append(_f("MISS003", "labeled stale, but the record is %.1f h old and policy allows %.0f h" % (age, limit), inst, loc, DOC_LINEAGE))
+                else:
+                    as_of = sel.data["identity_scope"]["as_of"]
+                    cutoff = parse_time(as_of)
+                    if cutoff is not None and evaluated > cutoff:
+                        out.append(_f("MISS003", "%s: the stale label rests on a freshness evaluation made at %s, after the as-of time %s of selection %s %s: an evaluation made after the snapshot "
+                                                 "does not show what was true in it, so the label cannot be shown to be justified" % (inst.label(), evaluated_at, as_of, sel.id, sel.version), inst, loc + "/freshness/evaluated_at", DOC_LINEAGE))
     elif state == "unavailable":
         rec = model.get("C02", m["dependency_failure_reference"]["record_id"], m["dependency_failure_reference"]["version"])
         if rec is not None and rec.data["identity_schema"]["kind"] != "source_record_assertion":
@@ -730,13 +736,14 @@ def _outside(inner: dict, outer: dict) -> Optional[str]:
     """How the time interval `inner` is not within `outer`, or None when it is.
 
     Instants are compared, not how they are written. A bound that cannot be read exactly (see `parse_time`) can be shown to lie within another only when the two
-    intervals are written alike.
+    intervals are written alike. An interval that starts after it ends lies within none.
     """
     bounds = [parse_time(value) for value in (inner["start"], inner["end"], outer["start"], outer["end"])]
     if any(bound is None for bound in bounds):
         return None if (inner["start"], inner["end"]) == (outer["start"], outer["end"]) else "the two cannot be compared exactly"
     start_in, end_in, start_out, end_out = bounds
-    return {(True, True): "it starts before the interval and ends after it", (True, False): "it starts before the interval", (False, True): "it ends after the interval"}.get((start_in < start_out, end_in > end_out))
+    side = {(True, True): "it starts before the interval and ends after it", (True, False): "it starts before the interval", (False, True): "it ends after the interval"}.get((start_in < start_out, end_in > end_out))
+    return side or ("it starts after it ends" if start_in > end_in else None)
 
 
 def _check_selection_context(model: Model, sel: Instance) -> List[Finding]:

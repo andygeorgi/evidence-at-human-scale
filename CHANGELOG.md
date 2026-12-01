@@ -2,6 +2,23 @@
 
 Releases are labeled `vMAJOR.MINOR.PATCH` and tagged in Git. Each entry lists what the release contains.
 
+## 1.0.12, 1 December 2026
+
+A corrective release for five defects in 1.0.11. The schema, the data of the examples, the figures, the commit check, the ledger and the evaluation statuses are unchanged. The reference validator (its semantic checks and its loader), the tests, one sentence of the implementation guide and one field of the citation file changed.
+
+### What changed
+
+- **A stale label does not rest on an evaluation made after its snapshot (`MISS003`).** A selection, and the copy of its gap in the packet, can call a record stale as evaluated at some time. When that time was later than the as-of time of the selection, the evaluation said what was true after the snapshot, and the label still passed. The validator now reports it at the evaluation time, in the selection and in the packet. An evaluation at the as-of time, written in any way, is still valid, and the age rule is the same: a record exactly as old as its limit is fresh.
+- **A time scope starts no later than it ends (`PKT002`).** A selection whose time scope started after it ended passed the check against the interval of its context when each bound lay inside that interval. The validator now reports it. Equal bounds are one instant and are valid.
+- **A file in a raw folder stays a source export.** A file under a folder named `raw` was read as a contract instance when its `contract_id` named a contract, although the documentation says such a file is read as non-contract input. It now is, whatever it holds. A name like a contract instance (`c02-….json`) is still read as one wherever it lies, and outside a raw folder a `contract_id` still makes a file an instance.
+- **The implementation guide says what a supported claim rests on.** It named the exact record version and the claim identifier. It now says the exact record version and either the claim identifier or an exact payload reference, as the contracts do.
+- **The citation month.** `preferred-citation` in `CITATION.cff` said November while the release is dated December. It now says December, and a test keeps its year and month equal to `date-released`.
+- **Tests.** Each correction has focused tests, one group of them through the public command. One existing test evaluated a stale label 123 milliseconds after the as-of time of its selection; it now evaluates it one second before, and its assertions are unchanged.
+
+### Known limitations
+
+The standing claims and limits are on the [claims and limits](docs/claims-and-limits.md) page.
+
 ## 1.0.11, 1 December 2026
 
 A corrective release for four rules that the reference validator, the reference commit check and the ledger each decided in a place of their own, so that a fix in one place left a neighboring path open, and for six smaller defects. Each rule now has one written contract and one function that decides it, and tests show that every check asks that function. The schema, the data of the examples, the figures and the evaluation statuses are unchanged. The semantic checks, the commit check, the response check, the strict reader and the tests changed, and so did the codes that two of the 37 evaluation cases declare.
